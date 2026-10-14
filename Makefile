@@ -56,7 +56,7 @@ RENDER_CRATE  := showy-quota-zellij-core
 RENDER_BIN    := $(REPO)/target/release/showy-quota-render
 RENDER_TARGET := $(BIN_DIR)/showy-quota-render
 
-.PHONY: help doctor check-deps diagnose install install-bin install-copy install-copy-sketchybar install-sketchybar install-completions plugin render-bin install-plugin grant-zellij-permissions install-all uninstall test lint ci-gates hooks clean
+.PHONY: help doctor check-deps diagnose install install-bin install-copy install-copy-sketchybar install-sketchybar install-completions plugin render-bin install-plugin grant-zellij-permissions install-all uninstall test tern-test lint ci-gates hooks clean
 
 help: ## Show this help.
 	@awk 'BEGIN{FS=":.*##"}/^[a-zA-Z_-]+:.*##/{printf "  \033[36m%-20s\033[0m %s\n",$$1,$$2}' $(MAKEFILE_LIST)
@@ -396,6 +396,9 @@ uninstall: ## Remove symlinks and copied DATA_DIR that this Makefile created.
 
 test: $(RENDER_BIN) ## Run the smoke-test suite against fixtures (no live codexbar).
 	@$(REPO)/test/render_test.sh
+
+tern-test: ## Run the Tern plugin's Luau tests (needs the Luau CLI; CI does not run it).
+	@cd $(REPO)/adapters/tern && luau tests.luau
 
 check-deps: ## Verify bash and jq meet the documented version floors.
 	@bash -c '(( BASH_VERSINFO[0] >= $(BASH_MIN) ))' || { \

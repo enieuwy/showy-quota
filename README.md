@@ -1,6 +1,6 @@
 # showy-quota
 
-Always-on AI plan quota strips for **[SketchyBar](https://github.com/FelixKratz/SketchyBar)**, **[Zellij](https://github.com/zellij-org/zellij)**, and **[tmux](https://github.com/tmux/tmux)**,
+Always-on AI plan quota strips for **[SketchyBar](https://github.com/FelixKratz/SketchyBar)**, **[Zellij](https://github.com/zellij-org/zellij)**, **[tmux](https://github.com/tmux/tmux)**, and **[Tern](https://docs.stencil.so/tern/)**,
 driven by [CodexBar](https://github.com/steipete/CodexBar).
 
 Beautiful, themeable, minimal.
@@ -35,7 +35,8 @@ bin/showy-quota-fetch     ←  shared cache envelope + flock + last-known-good
        ├──► adapters/sketchybar/plugins/showy_quota.sh    (native SketchyBar rows/rings + icons)
        ├──► bin/showy-quota-tmux-bar             (tmux #[…] markup for status-right)
        ├──► bin/showy-quota-zellij-bar           (advanced zjstatus pipe segment)
-       └──► adapters/agent-cli/showy-quota-statusline  (agent-CLI status line strip)
+       ├──► adapters/agent-cli/showy-quota-statusline  (agent-CLI status line strip)
+       └──► adapters/tern/                       (Tern plugin: status line + breakdown pane)
 ```
 
 ### Features
