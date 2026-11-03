@@ -3140,6 +3140,20 @@ assert_equals "probe without a reply keeps the ring body" "ring" "$(cat "${ring_
 assert_not_contains "probe without a reply declares no rows" "--add item showy_quota.codex.icon" "$(< "${noreply_log}")"
 assert_equals "probe without a reply keeps the marker" "0" "$([[ -e "${ring_cache}/sb/ring-capable" ]] && printf '0' || printf '1')"
 
+# The probe without a reply holds off the next one: under load every probe
+# went unanswered, and a probe window added and removed on every run kept the
+# bar too busy to answer. Once the hold-off has passed, the next run probes.
+holdoff_log="${TMP}/sb-ring-holdoff.log"
+run_sketchybar_plugin codexbar-mixed.json "${ring_cache}" "${holdoff_log}" SHOWY_QUOTA_SKETCHYBAR_BODY=ring
+assert_not_contains "unanswered probe holds off the next probe" "--add ring showy_quota.ring_probe" "$(< "${holdoff_log}")"
+assert_equals "held-off run keeps the ring body" "ring" "$(cat "${ring_cache}/sb/body.txt")"
+touch -t 200001010000 "${ring_cache}/sb/ring-probe-tried"
+retry_log="${TMP}/sb-ring-retry.log"
+run_sketchybar_plugin codexbar-mixed.json "${ring_cache}" "${retry_log}" SHOWY_QUOTA_SKETCHYBAR_BODY=ring
+assert_contains "probe retries after the hold-off" "--add ring showy_quota.ring_probe" "$(< "${retry_log}")"
+assert_equals "answered probe clears the hold-off" "0" "$([[ ! -e "${ring_cache}/sb/ring-probe-tried" ]] && printf '0' || printf '1')"
+printf 'stale-id-that-matches-no-daemon' > "${ring_cache}/sb/ring-capable"
+
 # A probe whose run died between --add and --remove is swept on the next
 # tick; a live run's probe (this shell's pid) is left alone.
 : > "${ring_cache}/sb-state/showy_quota.ring_probe.999999"

@@ -108,6 +108,12 @@ BODY_FILE="${CACHE_DIR}/body.txt"
 POPUP_MODE_FILE="${CACHE_DIR}/popup.txt"
 RING_PROBE_OK="${CACHE_DIR}/ring-capable"
 RING_FALLBACK_LOGGED="${CACHE_DIR}/ring-fallback-logged"
+# Set before each probe and cleared by a conclusive one. While it is younger
+# than RING_PROBE_RETRY_AFTER seconds no run probes again: under load every
+# probe got no reply, so every run added and removed a probe window, and that
+# window churn kept the bar too busy to answer the next probe.
+RING_PROBE_TRIED="${CACHE_DIR}/ring-probe-tried"
+RING_PROBE_RETRY_AFTER=300
 # The hover script lives next to this plugin (or its installed copy).
 HOVER_SCRIPT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd -P)/showy_quota_hover.sh"
 [[ -r "${HOVER_SCRIPT}" ]] || HOVER_SCRIPT="${REPO_ROOT}/adapters/sketchybar/plugins/showy_quota_hover.sh"
@@ -617,6 +623,15 @@ resolve_effective_body() {
             return 0
         fi
     fi
+    # A probe that got no reply, or one a concurrent run is making, is not
+    # repeated until RING_PROBE_RETRY_AFTER has passed: keep the previous body.
+    local tried_age
+    tried_age=$(showy_quota_age_seconds "${RING_PROBE_TRIED}" 2>/dev/null) || tried_age=999999999
+    if (( tried_age < RING_PROBE_RETRY_AFTER )); then
+        [[ "$(cat "${BODY_FILE}" 2>/dev/null)" == "ring" ]] && EFFECTIVE_BODY=ring
+        return 0
+    fi
+    : > "${RING_PROBE_TRIED}" 2>/dev/null || true
     # One probe item per process: the layout path probes outside the render
     # lock, and with one shared name a concurrent run's `--add` failed
     # ("already exists") and its cleanup removed the other run's probe, so
@@ -630,16 +645,16 @@ resolve_effective_body() {
     sketchybar --remove "${probe}" >/dev/null 2>&1 || true
     if grep -q -E '"type"[[:space:]]*:[[:space:]]*"ring"' <<< "${reply}"; then
         printf '%s' "${SKETCHYBAR_DAEMON_IDENTITY}" > "${RING_PROBE_OK}" 2>/dev/null || true
-        rm -f -- "${RING_FALLBACK_LOGGED}" 2>/dev/null || true
+        rm -f -- "${RING_FALLBACK_LOGGED}" "${RING_PROBE_TRIED}" 2>/dev/null || true
         EFFECTIVE_BODY=ring
     elif [[ -z "${reply}" ]]; then
         # No reply proves nothing: SketchyBar drops a reply that takes over
         # 100 ms, which happens under load. Keep the previous body and the
-        # marker; the next tick probes again.
+        # marker; RING_PROBE_TRIED holds off the next probe.
         [[ "$(cat "${BODY_FILE}" 2>/dev/null)" == "ring" ]] && EFFECTIVE_BODY=ring
     else
         # A reply of another type: stock SketchyBar.
-        rm -f -- "${RING_PROBE_OK}" 2>/dev/null || true
+        rm -f -- "${RING_PROBE_OK}" "${RING_PROBE_TRIED}" 2>/dev/null || true
         if [[ ! -f "${RING_FALLBACK_LOGGED}" ]]; then
             showy_quota_log "SHOWY_QUOTA_SKETCHYBAR_BODY=ring needs the SketchyBar fork (ring item); this bar has none, falling back to rows"
             : > "${RING_FALLBACK_LOGGED}" 2>/dev/null || true
