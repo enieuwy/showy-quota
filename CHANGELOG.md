@@ -7,12 +7,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Upgrading
+- Custom themes now use declarative JSON, not executable `.env` files.
+  Convert custom themes under `~/.config/showy-quota/themes/` to `NAME.json`.
+  The cold-path configuration, theme, and tmux commands require Python 3.
+- The fetch script now requires `showy-quota-fetch-native`. `make render-bin`
+  builds both native binaries.
 - **Rebuild `showy-quota-render` with the SketchyBar plugin.** The plugin now
   calls `--emit sketchybar-frame`, `sketchybar-query`, and `sketchybar-layout`;
   an older binary leaves the pill frozen. Run `make render-bin` (or
   `make install-bin`). `--emit sketchybar` (the old row format) is removed.
+- **Rebuild `showy-quota-render` with `showy-quota pick`.** `--emit pick` now
+  exits 3 when no provider qualifies; `pick` maps that to its documented exit 1.
+  With an older binary, `pick` reports exit 2 instead of 1 for that case.
 
 ### Added
+- An opt-in Zellij session broker shares fetched data across matching plugin
+  instances, with control and emit pipes and JSON plugin diagnostics.
+- `showy-quota-fetch-native` handles native fetching with fixture record/replay.
+- Typed `config get/set/unset/list` commands, JSON theme authoring, Base16 and
+  iTerm palette imports, and a terminal glyph doctor.
+- A read-only tmux doctor and a reversible TPM/CLI reconciler. Repeated syncs,
+  side changes, renderer updates, and `off` preserve unrelated user settings.
+- Configuration and bundled theme generators with `--check` drift detection.
+- tmux synchronization validates popup dimensions before mutation and rolls
+  back owned option/binding changes if a later command fails.
 - SketchyBar `SHOWY_QUOTA_SKETCHYBAR_BODY=ring` (opt-in; default `rows` is
   unchanged): one ring per model family — the longest window as a 26 pt ring
   with the provider logo inside, shorter windows as stacked bars, pace ticks
@@ -55,6 +73,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   new `showy_quota_layout` event. Reload SketchyBar after enabling.
 
 ### Changed
+- **The standalone Zellij plugin now requires Zellij 0.45.1 or newer.**
+  `zellij-tile` moved 0.45.0 → 0.45.1. The plugin's `wasm32-wasip1` normal
+  dependency graph stays at 160 crates. `cargo audit` produces identical output
+  with and without an ignore list, so `.cargo/audit.toml` still waives nothing.
+- SketchyBar popup mode changes retry after a failed declaration. Click and
+  global-exit handlers serialize their state changes and daemon sends, so an
+  older delayed click cannot reopen a popup after the pointer leaves the bar.
 - SketchyBar frame hashes advance only after the plugin's final `sketchybar`
   send succeeds. A failed or interrupted send keeps the last acknowledged
   frame, so the next tick retries the redraw.
@@ -86,8 +111,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `usedPercent` is null is still unused quota and stays idle.
   Muse Code reports no quota while its server withholds it; the bar used to
   drop it, and the pill jumped when it came back. The metrics JSON gives it
-  the error message `quota unavailable`. `showy-quota-state` counts it the
-  same way.
+  the error message `quota unavailable`. `showy-quota-state` keeps it in
+  `providerMetrics`, but excludes it from `providers` and `providerCount`.
 - The SketchyBar plugin's per-tick work moved into `showy-quota-render`
   (`--emit sketchybar-frame`): the `sketchybar --set` arguments, click
   scripts, icon choice, the check for lost or misplaced items, and a diff
@@ -102,6 +127,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   included) no longer forks once per config variable.
 
 ### Fixed
+- `showy-quota serve stop` exits 1 and names the PID when the managed
+  `codexbar serve` will not exit, instead of exiting 0 with no message. The PID
+  record is kept for `showy-quota serve status`.
+- A failed generation-stamp write after the cache payload is published no
+  longer reports the refresh as failed. Fetch removes the stale stamp, prints a
+  warning, and clears the serve and CLI failure records.
+- `showy-quota pick` tells "no provider qualifies" (exit 1) apart from a
+  missing renderer or an unreadable cache (exit 2, with the cause on stderr).
+- `showy-quota guard` exits 2 (unusable data), not 3 (usage error), when `jq`
+  is missing. `run -h` lists `run`'s own exit codes.
+- The SketchyBar plugin refuses an image cache directory that is a symlink, not
+  owned by you, or group/world-writable, matching the fetch cache check.
+- Native cache reads retain legacy `cache@1` envelopes and mixed-validity
+  provider arrays. State explanations keep every raw record, while metrics
+  and render plans retain usable siblings. New publications still require
+  validated records and complete provider measurement metadata.
 - The fetcher no longer lets CodexBar's offline fallback wipe a provider's
   last-known usage. When Antigravity's live probes fail (seen under heavy
   load), CodexBar answers with no error, no positional window, and one
