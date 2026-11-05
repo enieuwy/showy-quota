@@ -3177,6 +3177,18 @@ boot_err=$(run_sketchybar_items codexbar-mixed.json "${boot_cache}" "${boot_log}
 assert_contains "bootstrap-run plugin declares the ring units" "--add ring showy_quota.codex.ring" "$(< "${boot_log}")"
 assert_not_contains "bootstrap-run plugin keeps the registry" "unbound variable" "${boot_err}"
 
+# Units of one provider (model pools) sit closer together than providers.
+pool_gap_cache=$(mk_cache)
+pool_gap_fixture="${TMP}/codexbar-claude-antigravity.json"
+jq -s '[(.[0][] | select(.provider == "claude")), .[1][]]' \
+    "${FIXTURE_DIR}/codexbar-mixed.json" "${FIXTURE_DIR}/codexbar-antigravity-quad.json" \
+    > "${pool_gap_fixture}"
+pool_gap_log="${TMP}/sb-ring-pool-gap.log"
+run_sketchybar_plugin "${pool_gap_fixture}" "${pool_gap_cache}" "${pool_gap_log}" SHOWY_QUOTA_SKETCHYBAR_BODY=ring
+pool_gap_widths="$(grep -o -- '--set showy_quota\.gap\.[a-z.]* width=[0-9]*' "${pool_gap_log}" | sort -u | tr '\n' ' ')"
+assert_contains "ring keeps the provider gap before the first pool unit" "--set showy_quota.gap.antigravity.g width=15" "${pool_gap_widths}"
+assert_contains "ring keeps the pool gap between units of one provider" "--set showy_quota.gap.antigravity.c width=3" "${pool_gap_widths}"
+
 # First ring tick after an upgrade: rows items for a provider that has since
 # left the filtered set are in neither the saved list nor the desired set, so
 # only a whole-body pattern sweep removes them.

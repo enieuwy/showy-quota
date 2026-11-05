@@ -412,6 +412,17 @@ pub fn valid_provider_id(provider: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
 }
 
+/// Whether a provider's `extraRateWindows` are its model pools: the complete
+/// per-family set, which the positional slots only partly repeat (Antigravity
+/// fills `primary`/`secondary` from different families). For every other
+/// provider the extras are separate limits (model sub-limits, other plans,
+/// overage), never copies of a slot. CodexBar's payload does not mark the
+/// difference, so this is the one place that knows it; each surface asks here
+/// instead of naming the provider.
+pub(crate) fn extras_are_model_pools(provider: &str) -> bool {
+    provider == "antigravity"
+}
+
 fn pct(value: Option<f64>) -> i32 {
     match value {
         Some(value) if value.is_finite() => value.floor().clamp(0.0, 100.0) as i32,

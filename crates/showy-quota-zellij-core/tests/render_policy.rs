@@ -296,13 +296,15 @@ fn generic_pool_families_survive_visibility_and_input_reordering() {
                 window_mode: mode.into(),
                 ..RenderConfig::default()
             };
+            // The ring body draws CodexBar's positional windows only: extras
+            // never split the provider into pool units, whatever their order
+            // or overlap with the slots (the terminal plan below still does).
             let units = ring_units(&bytes, &cfg, NOW, sketch_options()).unwrap();
             let readings: Vec<_> = units
                 .iter()
                 .map(|unit| {
                     (
                         unit.unit.as_str(),
-                        unit.title.as_str(),
                         unit.pool,
                         unit.ring.remaining,
                         unit.bars
@@ -312,24 +314,14 @@ fn generic_pool_families_survive_visibility_and_input_reordering() {
                     )
                 })
                 .collect();
+            let (ring, ring_bars) = match mode {
+                "all" => (20, vec![80]),
+                "session-only" => (80, vec![]),
+                _ => (20, vec![]),
+            };
             assert_eq!(
                 readings,
-                vec![
-                    (
-                        "codex.p0",
-                        "Alpha",
-                        Some('A'),
-                        remaining[0],
-                        bars.map_or(vec![], |b| vec![b[0]]),
-                    ),
-                    (
-                        "codex.p1",
-                        "Beta",
-                        Some('B'),
-                        remaining[1],
-                        bars.map_or(vec![], |b| vec![b[1]]),
-                    ),
-                ],
+                vec![("codex", None, ring, ring_bars)],
                 "{mode}, {order:?}"
             );
             let plan = render_plan(&records, &cfg);
@@ -348,12 +340,9 @@ fn generic_pool_families_survive_visibility_and_input_reordering() {
                 })
                 .collect();
             let expected_lanes = if let Some(bars) = bars {
-                vec![
-                    vec![bars[0] as i32, remaining[0] as i32],
-                    vec![bars[1] as i32, remaining[1] as i32],
-                ]
+                vec![vec![bars[0], remaining[0]], vec![bars[1], remaining[1]]]
             } else {
-                vec![vec![remaining[0] as i32], vec![remaining[1] as i32]]
+                vec![vec![remaining[0]], vec![remaining[1]]]
             };
             assert_eq!(
                 families,
@@ -365,60 +354,6 @@ fn generic_pool_families_survive_visibility_and_input_reordering() {
             );
         }
     }
-}
-
-#[test]
-fn hiding_a_whole_generic_family_does_not_rename_the_remaining_pool() {
-    let mut payload: serde_json::Value = serde_json::from_slice(GENERIC_POOLS).unwrap();
-    payload[0]["usage"]["secondary"]["windowMinutes"] = serde_json::json!(300);
-    payload[0]["usage"]["extraRateWindows"][1]["window"]["windowMinutes"] = serde_json::json!(300);
-    let cfg = RenderConfig {
-        window_mode: "weekly".into(),
-        ..RenderConfig::default()
-    };
-    let units = ring_units(
-        &serde_json::to_vec(&payload).unwrap(),
-        &cfg,
-        NOW,
-        sketch_options(),
-    )
-    .unwrap();
-    assert_eq!(
-        units
-            .iter()
-            .map(|unit| (unit.unit.as_str(), unit.title.as_str(), unit.ring.remaining))
-            .collect::<Vec<_>>(),
-        vec![("codex.p1", "Beta", 10)]
-    );
-}
-
-#[test]
-fn generic_pool_ids_resolve_families_when_titles_are_absent() {
-    let mut payload: serde_json::Value = serde_json::from_slice(GENERIC_POOLS).unwrap();
-    for extra in payload[0]["usage"]["extraRateWindows"]
-        .as_array_mut()
-        .unwrap()
-    {
-        extra.as_object_mut().unwrap().remove("title");
-    }
-    let cfg = RenderConfig {
-        window_mode: "session-only".into(),
-        ..RenderConfig::default()
-    };
-    let units = ring_units(
-        &serde_json::to_vec(&payload).unwrap(),
-        &cfg,
-        NOW,
-        sketch_options(),
-    )
-    .unwrap();
-    assert_eq!(
-        units
-            .iter()
-            .map(|unit| (unit.unit.as_str(), unit.title.as_str(), unit.ring.remaining))
-            .collect::<Vec<_>>(),
-        vec![("codex.p0", "alpha", 80), ("codex.p1", "beta", 70)]
-    );
 }
 
 #[test]

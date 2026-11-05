@@ -1,12 +1,21 @@
-//! SketchyBar ring body: one ring per model family.
+//! SketchyBar ring body: one ring per provider.
 //!
 //! Opt-in via `SHOWY_QUOTA_SKETCHYBAR_BODY=ring` (default `rows`, whose
-//! behaviour, output, and tests are unchanged). The ring shows each family’s
-//! longest window; shorter windows are horizontal bars under the label,
-//! shortest first. Equal-length windows are breakdown parts of the ring’s own
-//! window (Cursor’s Cursor / Third Party split): they draw as normal bars
-//! with no pace knob. Extra pools (`extraRateWindows`) are omitted, except
-//! Antigravity, which draws two pool units (G = Gemini, C = Claude + GPT).
+//! behaviour, output, and tests are unchanged). The ring shows the provider’s
+//! longest positional window; shorter windows are horizontal bars under the
+//! label, shortest first. Equal-length positional windows are breakdown parts
+//! of the ring’s own window (Cursor’s Cursor / Third Party split): they draw
+//! as normal bars with no pace knob.
+//!
+//! Extra windows (`extraRateWindows`) are additional limits — model
+//! sub-limits, other plans, overage — never copies of the positional slots,
+//! so they never replace or hide one. They draw only when
+//! `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects them, as bars after the
+//! positional bars in the provider’s own unit. A provider whose extras are
+//! its model pools (`codexbar::extras_are_model_pools`, today Antigravity)
+//! is the one exception: its positional slots mix model families, so it draws
+//! one pool unit per family (`render::extra_families`; Antigravity: G =
+//! Gemini, C = Claude + GPT).
 //!
 //! A pace value is the percent of time left in the window, computed from the
 //! same reset/window math as the rows’ elapsed markers — only windows with a
@@ -17,12 +26,13 @@ use std::collections::HashMap;
 
 use crate::cache::MISSING_AGE_SECONDS;
 use crate::codexbar::{
-    is_errored, is_renderable, valid_provider_id, ProviderRecord, MAX_USAGE_JSON_BYTES,
+    extras_are_model_pools, is_errored, is_renderable, valid_provider_id, NamedWindow,
+    ProviderRecord, MAX_USAGE_JSON_BYTES,
 };
 use crate::config::RenderConfig;
 use crate::metrics::{error_kind, normalized_status_indicator, sanitize_error_message, ErrorKind};
 use crate::providers::{font_icon, sigil};
-use crate::render::{extra_families, format_countdown, RenderError};
+use crate::render::{extra_families, family_label, format_countdown, RenderError};
 use crate::reset::{epoch_clock, minutes_until, reset_clock, reset_epoch};
 use crate::sketchybar::{
     elapsed_marker_x, marker_percentage_from_x, passes_filters, sort_records, SketchybarOptions,
@@ -230,28 +240,51 @@ fn provider_units(
         stale,
         stale_mark,
     };
-    if record.provider == "antigravity" {
-        let pools = antigravity_units(record, raw, config, tick);
+    if extras_are_model_pools(&record.provider) {
+        let pools = pool_units(record, raw, config, tick);
         if !pools.is_empty() {
             return pools;
         }
-    } else if !record
-        .usage
-        .as_ref()
-        .is_none_or(|usage| usage.extra_rate_windows.is_empty())
-    {
-        return pooled_units(record, raw, config, tick);
+    }
+    let mut windows = positional_windows(record, raw);
+    if let Some(usage) = record.usage.as_ref() {
+        windows.extend(
+            config
+                .selected_extras(&record.provider, &usage.extra_rate_windows)
+                .into_iter()
+                .filter_map(extra_window),
+        );
     }
     vec![family_unit(
         &record.provider,
         &display_name(&record.provider),
         None,
-        positional_windows(record, raw),
+        windows,
         record,
         raw,
         config,
         tick,
     )]
+}
+
+/// A selected extra window as a bar of its provider’s unit.
+fn extra_window(extra: &NamedWindow) -> Option<RawWindow> {
+    let window = extra.window.as_ref()?;
+    Some(RawWindow {
+        slot: "",
+        title: sanitize(
+            extra
+                .title
+                .as_deref()
+                .or(extra.id.as_deref())
+                .unwrap_or("Extra"),
+        ),
+        minutes: window.window_minutes(),
+        used: window.used_percent?,
+        reset: window.reset_value().unwrap_or_default().to_owned(),
+        unknown: extra.usage_known == Some(false),
+        extra: true,
+    })
 }
 
 /// Positional windows with a numeric `usedPercent`, in slot order.
@@ -282,6 +315,7 @@ fn positional_windows(record: &ProviderRecord, raw: &Value) -> Vec<RawWindow> {
                 used,
                 reset: window.reset_value().unwrap_or_default().to_owned(),
                 unknown: false,
+                extra: false,
             })
         })
         .collect()
@@ -295,6 +329,10 @@ struct RawWindow {
     reset: String,
     /// A `usageKnown:false` placeholder: drawn full with no pace.
     unknown: bool,
+    /// A selected `extraRateWindows` entry: a separate limit beside the
+    /// positional windows. It never becomes the ring, never blocks another
+    /// window, and keeps its pace even at the ring’s length.
+    extra: bool,
 }
 
 /// Eight arguments, each used: identity, windows, and tick numbers stay
@@ -310,6 +348,15 @@ fn family_unit(
     config: &RenderConfig,
     tick: TickCtx,
 ) -> RingUnit {
+    // Extras follow the positional windows; with no positional window at all
+    // (not renderable in practice) they stand in as the unit’s own windows.
+    let (raws, extra_raws): (Vec<RawWindow>, Vec<RawWindow>) =
+        raws.into_iter().partition(|raw| !raw.extra);
+    let (raws, extra_raws) = if raws.is_empty() {
+        (extra_raws, Vec::new())
+    } else {
+        (raws, extra_raws)
+    };
     // The ring is the longest window; ties keep slot order. Bars are the
     // rest, shortest first; windows as long as the ring are breakdown parts.
     let ring_index = (0..raws.len()).max_by(|&a, &b| {
@@ -379,6 +426,34 @@ fn family_unit(
             }
         }
     }
+    // A selected extra is a separate limit, so it never blocks anything. The
+    // ring, or an empty positional bar longer than the extra, blocks it.
+    let mut extra_bars: Vec<RingWindow> = extra_raws
+        .iter()
+        .map(|raw| {
+            assemble(
+                raw,
+                false,
+                tick,
+                config.policy(&record.provider, raw.slot, raw.minutes),
+            )
+        })
+        .collect();
+    if !tick.stale {
+        for bar in &mut extra_bars {
+            let longer_empty = all_bars.iter().any(|positional| {
+                blocks(positional)
+                    && positional
+                        .minutes
+                        .zip(bar.minutes)
+                        .is_some_and(|(positional, extra)| positional > extra)
+            });
+            if ring_empty || longer_empty {
+                bar.blocked = true;
+                bar.expected = None;
+            }
+        }
+    }
     // The label counts to the shortest window. When that window is blocked,
     // it counts to the latest refill among the windows that block it, marked
     // with the refill glyph so the change of meaning is visible. The refill
@@ -424,7 +499,13 @@ fn family_unit(
     } else {
         format!("{refill_glyph}{countdown_text}")
     };
-    let bars: Vec<RingWindow> = all_bars.iter().take(2).cloned().collect();
+    // Positional bars first; selected extras fill what the two-bar cap leaves.
+    let bars: Vec<RingWindow> = all_bars
+        .iter()
+        .chain(&extra_bars)
+        .take(2)
+        .cloned()
+        .collect();
     let note = unit_note(
         &countdown_text,
         &shortest_title,
@@ -636,172 +717,59 @@ fn unit_note(
     parts.join(" · ")
 }
 
-/// Extend the same native family model to non-Antigravity model pools.
-fn pooled_units(
+/// One unit per model family of a model-pool provider, from
+/// [`extra_families`]. A family with no measured window draws nothing. The
+/// family letter is the `ring.marker.badge` and the item id suffix
+/// (`antigravity.g`).
+fn pool_units(
     record: &ProviderRecord,
     raw: &Value,
     config: &RenderConfig,
     tick: TickCtx,
 ) -> Vec<RingUnit> {
-    let usage = record.usage.as_ref().expect("pooled provider has usage");
-    let extras: Vec<_> = usage
-        .extra_rate_windows
-        .iter()
-        .filter(|extra| {
-            extra
-                .window
-                .as_ref()
-                .is_some_and(|window| window.used_percent.is_some())
-        })
-        .collect();
-    let mut units = Vec::new();
-    let main: Vec<_> = positional_windows(record, raw)
-        .into_iter()
-        .filter(|window| {
-            !extras.iter().any(|extra| {
-                extra.usage_known != Some(false)
-                    && extra.window.as_ref().is_some_and(|candidate| {
-                        candidate.window_minutes() == window.minutes
-                            && candidate.reset_value().unwrap_or_default() == window.reset
-                    })
-            })
-        })
-        .collect();
-    if !main.is_empty() {
-        units.push(family_unit(
-            &record.provider,
-            &display_name(&record.provider),
-            None,
-            main,
-            record,
-            raw,
-            config,
-            tick,
-        ));
-    }
-    for (index, family) in extra_families(&record.provider, &usage.extra_rate_windows)
-        .into_iter()
-        .enumerate()
-    {
-        if family.windows.is_empty() {
-            continue;
-        }
-        let title = family.title;
-        let pool = title
-            .chars()
-            .find(|c| c.is_ascii_alphanumeric())
-            .map(|c| c.to_ascii_uppercase());
-        let windows = family
-            .windows
-            .iter()
-            .map(|extra| {
-                let window = extra.window.as_ref().expect("pool window exists");
-                RawWindow {
-                    slot: "",
-                    title: sanitize(extra.title.as_deref().unwrap_or("Model pool")),
-                    minutes: window.window_minutes(),
-                    used: window.used_percent.unwrap_or(0.0),
-                    reset: window.reset_value().unwrap_or_default().into(),
-                    unknown: extra.usage_known == Some(false),
-                }
-            })
-            .collect();
-        units.push(family_unit(
-            &format!("{}.p{index}", record.provider),
-            title,
-            pool,
-            windows,
-            record,
-            raw,
-            config,
-            tick,
-        ));
-    }
-    if units.is_empty() {
-        units.push(family_unit(
-            &record.provider,
-            &display_name(&record.provider),
-            None,
-            positional_windows(record, raw),
-            record,
-            raw,
-            config,
-            tick,
-        ));
-    }
-    units
-}
-
-/// Antigravity’s two pools from `extraRateWindows`: Gemini versus the rest.
-/// Each pool with a measured window becomes one unit; the pool letter is the
-/// `ring.marker.badge`.
-fn antigravity_units(
-    record: &ProviderRecord,
-    raw: &Value,
-    config: &RenderConfig,
-    tick: TickCtx,
-) -> Vec<RingUnit> {
-    let usage = match record.usage.as_ref() {
-        Some(usage) => usage,
-        None => return Vec::new(),
+    let Some(usage) = record.usage.as_ref() else {
+        return Vec::new();
     };
-    let mut gemini: Vec<RawWindow> = Vec::new();
-    let mut other: Vec<RawWindow> = Vec::new();
-    for extra in &usage.extra_rate_windows {
-        let window = match extra.window.as_ref() {
-            Some(window) => window,
-            None => continue,
-        };
-        let used = match window.used_percent {
-            Some(used) => used,
-            None => continue,
-        };
-        let haystack = format!(
-            "{} {}",
-            extra.id.as_deref().unwrap_or_default(),
-            extra.title.as_deref().unwrap_or_default()
-        );
-        let target = if haystack.to_lowercase().contains("gemini") {
-            &mut gemini
-        } else {
-            &mut other
-        };
-        target.push(RawWindow {
-            slot: "",
-            title: sanitize(extra.title.as_deref().unwrap_or_default()),
-            minutes: window.window_minutes(),
-            used,
-            reset: window.reset_value().unwrap_or_default().to_owned(),
-            unknown: extra.usage_known == Some(false),
-        });
-    }
-    // Untitled extras still name their pool; fall back to the pool noun.
-    for (windows, fallback) in [(&mut gemini, "Gemini"), (&mut other, "Claude+GPT")] {
-        for window in windows.iter_mut() {
-            if window.title.is_empty() {
-                window.title = fallback.to_owned();
-            }
-        }
-    }
-    [
-        ("g", 'G', "Antigravity · G = Gemini pool", gemini),
-        ("c", 'C', "Antigravity · C = Claude + GPT pool", other),
-    ]
-    .into_iter()
-    .filter(|(_, _, _, windows)| !windows.is_empty())
-    .map(|(suffix, pool, title, windows)| {
-        family_unit(
-            &format!("{}.{}", record.provider, suffix),
-            title,
-            Some(pool),
-            windows,
-            record,
-            raw,
-            config,
-            tick,
-        )
-    })
-    .collect()
+    let provider_name = display_name(&record.provider);
+    extra_families(&record.provider, &usage.extra_rate_windows)
+        .into_iter()
+        .filter(|family| !family.windows.is_empty())
+        .map(|family| {
+            let windows = family
+                .windows
+                .iter()
+                .filter_map(|extra| {
+                    let window = extra.window.as_ref()?;
+                    let title = sanitize(extra.title.as_deref().unwrap_or_default());
+                    Some(RawWindow {
+                        slot: "",
+                        // Untitled extras still name their family.
+                        title: if title.is_empty() {
+                            family.title.to_owned()
+                        } else {
+                            title
+                        },
+                        minutes: window.window_minutes(),
+                        used: window.used_percent?,
+                        reset: window.reset_value().unwrap_or_default().to_owned(),
+                        unknown: extra.usage_known == Some(false),
+                        extra: false,
+                    })
+                })
+                .collect();
+            let pool = family_label(Some(family.title));
+            family_unit(
+                &format!("{}.{}", record.provider, pool.to_ascii_lowercase()),
+                &format!("{provider_name} · {pool} = {} pool", family.title),
+                Some(pool),
+                windows,
+                record,
+                raw,
+                config,
+                tick,
+            )
+        })
+        .collect()
 }
 
 fn error_unit(
@@ -1541,5 +1509,156 @@ mod tests {
         let units = units(&payload);
         assert_eq!(units[0].logo_glyph, ":codex:");
         assert_eq!(units[0].logo_pad, 5);
+    }
+
+    /// Claude after Anthropic dropped the 5h window: the all-models Weekly in
+    /// `secondary`, the "Fable only" sub-limit in `extraRateWindows`. Both
+    /// reset at the same instant; CodexBar's whole-second `resetsAt` lands on
+    /// either side of it, so `fable_offset_seconds` is -1 or 0 across fetches.
+    fn claude_with_fable(
+        five_hour_used: Option<f64>,
+        weekly_used: f64,
+        fable_used: f64,
+        fable_offset_seconds: i64,
+    ) -> String {
+        let weekly_reset = NOW + 9_000 * 60;
+        let stamp = |epoch: i64| {
+            time::OffsetDateTime::from_unix_timestamp(epoch)
+                .expect("epoch")
+                .format(time::macros::format_description!(
+                    "[year]-[month]-[day]T[hour]:[minute]:[second]Z"
+                ))
+                .expect("format")
+        };
+        let primary = five_hour_used.map_or("null".to_owned(), |used| {
+            format!(
+                r#"{{"usedPercent":{used},"resetsAt":"{}","windowMinutes":300}}"#,
+                reset_at(120)
+            )
+        });
+        format!(
+            r#"[{{"provider":"claude","rateWindowLabels":{{"primary":"Session","secondary":"Weekly"}},
+                "usage":{{"primary":{primary},
+                "secondary":{{"usedPercent":{weekly_used},"resetsAt":"{}","windowMinutes":10080}},
+                "extraRateWindows":[{{"id":"claude-weekly-scoped-fable","title":"Fable only",
+                    "window":{{"usedPercent":{fable_used},"resetsAt":"{}","windowMinutes":10080}}}}]}}}}]"#,
+            stamp(weekly_reset),
+            stamp(weekly_reset + fable_offset_seconds)
+        )
+    }
+
+    fn fable_selected() -> RenderConfig {
+        RenderConfig {
+            sketchybar_extra_windows: vec!["claude.claude-weekly-scoped-*".into()],
+            ..config()
+        }
+    }
+
+    #[test]
+    fn a_sub_limit_sharing_the_weekly_reset_never_hides_the_weekly_ring() {
+        for offset in [0, -1] {
+            let units = units(&claude_with_fable(None, 5.0, 0.0, offset));
+            let readings: Vec<_> = units
+                .iter()
+                .map(|unit| {
+                    (
+                        unit.unit.as_str(),
+                        unit.ring.title.as_str(),
+                        unit.ring.remaining,
+                        unit.bars.len(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                readings,
+                vec![("claude", "Weekly", 95, 0)],
+                "offset {offset}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_selected_extra_is_a_paced_bar_of_its_provider_whatever_the_reset_jitter() {
+        let read = |offset| {
+            let units = ring_units(
+                claude_with_fable(None, 5.0, 40.0, offset).as_bytes(),
+                &fable_selected(),
+                NOW,
+                options(),
+            )
+            .expect("units");
+            assert_eq!(units.len(), 1);
+            assert_eq!(units[0].unit, "claude");
+            assert_eq!(units[0].ring.title, "Weekly");
+            // The reset text follows the data; the shape must not.
+            units[0]
+                .bars
+                .iter()
+                .map(|bar| {
+                    (
+                        bar.title.clone(),
+                        bar.remaining,
+                        bar.breakdown,
+                        bar.expected.is_some(),
+                        bar.blocked,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let bars = read(0);
+        assert_eq!(bars, read(-1));
+        // As long as the ring, yet a separate limit: not a breakdown part, so
+        // it keeps its pace knob and is not blocked by a live ring.
+        assert_eq!(
+            bars,
+            vec![("Fable only".to_owned(), 60, false, true, false)]
+        );
+    }
+
+    #[test]
+    fn an_empty_weekly_blocks_the_selected_sub_limit_and_an_empty_sub_limit_blocks_nothing() {
+        let cfg = fable_selected();
+        let units =
+            |payload: String| ring_units(payload.as_bytes(), &cfg, NOW, options()).expect("units");
+
+        let weekly_empty = units(claude_with_fable(None, 100.0, 10.0, 0));
+        assert!(
+            weekly_empty[0].bars[0].blocked,
+            "Fable is unusable without weekly quota"
+        );
+        assert_eq!(weekly_empty[0].bars[0].expected, None);
+
+        let fable_empty = units(claude_with_fable(Some(30.0), 20.0, 100.0, 0));
+        let bars: Vec<_> = fable_empty[0]
+            .bars
+            .iter()
+            .map(|bar| (bar.title.as_str(), bar.blocked))
+            .collect();
+        // Positional bars come first; the empty sub-limit leaves Session usable.
+        assert_eq!(bars, vec![("Session", false), ("Fable only", false)]);
+        assert_eq!(
+            fable_empty[0].label, "2h",
+            "the label still counts the live 5h window"
+        );
+    }
+
+    #[test]
+    fn extra_selection_needs_the_provider_and_an_exact_id_or_prefix() {
+        let payload = claude_with_fable(None, 5.0, 40.0, 0);
+        for (entry, drawn) in [
+            ("claude.claude-weekly-scoped-fable", true),
+            ("claude.claude-weekly-scoped-*", true),
+            ("claude.claude-weekly-scoped-", false),
+            ("codex.claude-weekly-scoped-*", false),
+            ("claude-weekly-scoped-fable", false),
+            ("claude.*", true),
+        ] {
+            let cfg = RenderConfig {
+                sketchybar_extra_windows: vec![entry.into()],
+                ..config()
+            };
+            let units = ring_units(payload.as_bytes(), &cfg, NOW, options()).expect("units");
+            assert_eq!(units[0].bars.len(), usize::from(drawn), "{entry}");
+        }
     }
 }

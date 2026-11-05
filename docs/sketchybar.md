@@ -97,8 +97,8 @@ that event are unaffected.
 ## Strip body: rows or ring
 
 `SHOWY_QUOTA_SKETCHYBAR_BODY=rows` (default) keeps the slider rows described
-above, unchanged. `SHOWY_QUOTA_SKETCHYBAR_BODY=ring` draws one ring per model
-family instead: each family's longest window becomes a 26 pt ring with the
+above, unchanged. `SHOWY_QUOTA_SKETCHYBAR_BODY=ring` draws one ring per
+provider instead: its longest window becomes a 26 pt ring with the
 provider logo inside, shorter windows become 28x4 pt bars under the countdown
 label (shortest first), and a click on any item of a unit opens a popup with
 one mini gauge per window, the % left, pace, and reset. Equal-length windows
@@ -109,6 +109,34 @@ Gemini, C = Claude + GPT); banked resets badge the ring (Codex from
 in `usage.details`, whose expiry text shows verbatim); errors keep
 the last known arc in grey. Switching the body re-declares the items
 cleanly, leaving no items of the other body behind.
+
+## Extra windows
+
+Both bodies draw CodexBar's `primary`, `secondary`, and `tertiary` windows.
+CodexBar puts every other limit in `usage.extraRateWindows`, each with an
+`id`: model sub-limits (Claude's `claude-weekly-scoped-fable`, "Fable only"),
+other plans or pools (Cursor's `cursor-grok-bot`, Doubao's team plans,
+Factory's Core pool), overage, free tiers. These are additional limits, not
+copies of the three windows, so they never replace or hide one. By default
+they do not draw. Antigravity is the exception: its pools always draw.
+
+`SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects extras by `provider.id`. A
+trailing `*` matches an id prefix:
+
+```sh
+SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS=claude.claude-weekly-scoped-*,cursor.cursor-grok-bot
+```
+
+- Rows: a selected window takes the next lane after the provider's
+  positional lanes (four lanes in all).
+- Ring: a selected window is a bar of its provider's unit, after the
+  positional bars (two bars in all). It keeps its own pace knob even when it
+  is as long as the ring. It dims when the ring or a longer positional window
+  is empty; an empty extra never dims another window.
+- Setting order decides which windows fit when there is not room for all.
+- Selection is by `id` only, so CodexBar's one-second reset jitter cannot
+  change what draws. Find the ids with
+  `codexbar usage --format json | jq '.[].usage.extraRateWindows[]?.id'`.
 
 `SHOWY_QUOTA_SKETCHYBAR_POPUP` chooses how a unit's popup opens:
 
@@ -290,16 +318,18 @@ Examples:
 +------------------------------------------------------------------+
 |                          row 3                                   |   ← tertiary (when present)
 +------------------------------------------------------------------+
-|                          row 4                                   |   ← quaternary (model pools)
+|                          row 4                                   |   ← quaternary (model pools, extra windows)
 +------------------------------------------------------------------+
 ```
 
 Rows are native SketchyBar sliders using `SHOWY_QUOTA_PNG_BAR_W` for width, and
 the stack adapts from 2 to 4 rows. A time-tiered provider shows its
 primary/secondary/tertiary windows (5h, weekly, …), tertiary hidden when absent.
-A model-pooled provider whose `extraRateWindows` carry every positional slot
-(e.g. Antigravity) shows its pool windows instead, family-grouped — Antigravity
-renders four: Gemini 5h/weekly then Claude+GPT 5h/weekly.
+Antigravity, whose positional slots mix model families, shows its pool
+windows instead when its `extraRateWindows` carry every positional slot,
+family-grouped — it renders four: Gemini 5h/weekly then Claude+GPT 5h/weekly.
+Windows chosen with `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` (see "Extra
+windows") fill the rows after the positional ones.
 If CodexBar transiently marks one family's windows `usageKnown:false`
 (placeholder, not a real measurement — e.g. the Claude/GPT pool during a
 collection hiccup), those lanes stay drawn as empty tracks with no pacing

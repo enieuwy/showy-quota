@@ -947,8 +947,10 @@ queue_ring_spacer() {
 
 # The pill edges, the gaps, and the bracket over one ring strip. Stale and
 # degraded keep their rows-body names and behaviour; overflow has no ring use.
+# Args: $1 = the frame's `unit=provider` pairs, one per line. Units of one
+# provider (model pools) sit RING_POOL_GAP apart, providers RING_PROVIDER_GAP.
 queue_ring_bracket() {
-    local units_list="$1" unit role
+    local units_list="$1" pair unit provider prev_provider="" role
     local -a members=()
     SB_QUEUE+=(--remove showy_quota_bracket
                --remove showy_quota.overflow
@@ -979,16 +981,19 @@ queue_ring_bracket() {
                    padding_right=4
                    click_script="${CLICK}")
     local first=1
-    while IFS= read -r unit; do
+    while IFS= read -r pair; do
+        unit="${pair%%=*}"
+        provider="${pair#*=}"
         [[ -n "${unit}" ]] || continue
         if (( first )); then
             first=0
         else
             local gap_width="$(( RING_PROVIDER_GAP - RING_BADGE_ROOM ))"
-            [[ "${unit}" == "antigravity.c" ]] && gap_width="$(( RING_POOL_GAP - RING_BADGE_ROOM ))"
+            [[ "${provider}" == "${prev_provider}" ]] && gap_width="$(( RING_POOL_GAP - RING_BADGE_ROOM ))"
             queue_ring_spacer "showy_quota.gap.${unit}" "${gap_width}"
             members+=("showy_quota.gap.${unit}")
         fi
+        prev_provider="${provider}"
         for role in "${RING_UNIT_ITEM_ROLES[@]}"; do
             # Popup rows live in the popup, not on the strip.
             [[ "${role}" == pop_* ]] && continue
@@ -1467,7 +1472,7 @@ ring_tick() {
             pid="${pair#*=}"
             [[ -n "${unit}" && -n "${pid}" ]] && queue_ring_unit_declaration "${unit}" "${pid}"
         done <<< "$(printf '%s\n' ${FRAME_UNITS[@]+"${FRAME_UNITS[@]}"})"
-        queue_ring_bracket "${desired_units}"
+        queue_ring_bracket "$(printf '%s\n' ${FRAME_UNITS[@]+"${FRAME_UNITS[@]}"})"
         queue_popup_closer
         if ! flush_sketchybar_queue; then
             showy_quota_log "failed to declare sketchybar ring items; retrying next tick"

@@ -26,6 +26,7 @@ impl Default for RenderConfig {
             good_min_remaining: 40,
             warn_min_remaining: 15,
             time_warn_minutes: 30,
+            sketchybar_extra_windows: vec![],
             zellij_bar_width: 12,
             terminal_bar_mode: "auto".into(),
             provider_modes: vec![("gemini".into(), "mono3".into()), ("cursor".into(), "mono3".into())],
@@ -89,6 +90,7 @@ impl RenderConfig {
         self.good_min_remaining = get_i32(&get, "SHOWY_QUOTA_GOOD_MIN_REMAINING", self.good_min_remaining);
         self.warn_min_remaining = get_i32(&get, "SHOWY_QUOTA_WARN_MIN_REMAINING", self.warn_min_remaining);
         self.time_warn_minutes = get_i64(&get, "SHOWY_QUOTA_TIME_WARN_MINUTES", self.time_warn_minutes);
+        self.sketchybar_extra_windows = get_csv(&get, "SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS", &self.sketchybar_extra_windows);
         self.zellij_bar_width = get_usize(&get, "SHOWY_QUOTA_ZELLIJ_BAR_WIDTH", self.zellij_bar_width);
         assign_string(&get, "SHOWY_QUOTA_TERMINAL_BAR_MODE", &mut self.terminal_bar_mode);
         self.provider_modes = get_provider_modes(&get, "SHOWY_QUOTA_PROVIDER_MODES", &self.provider_modes);

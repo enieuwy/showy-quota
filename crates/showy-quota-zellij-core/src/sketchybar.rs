@@ -13,7 +13,9 @@
 //! with the bad-severity highlight; a shared cycle only suppresses the
 //! secondary/tertiary markers).
 
-use crate::codexbar::{is_errored, is_renderable, NamedWindow, ProviderRecord, UsageWindow};
+use crate::codexbar::{
+    extras_are_model_pools, is_errored, is_renderable, NamedWindow, ProviderRecord, UsageWindow,
+};
 use crate::config::RenderConfig;
 use crate::metrics::parse_display_payload;
 use crate::render::{format_countdown, RenderError};
@@ -88,6 +90,9 @@ struct Lane {
     slot: &'static str,
     reset: String,
     win: String,
+    /// A `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selection drawn beside the
+    /// positional lanes: a separate limit, outside the shared-cycle test.
+    extra: bool,
 }
 
 pub fn sketchybar_rows(
@@ -230,15 +235,20 @@ fn provider_row(
     };
 
     // Keep one visible pacing marker for a shared cycle. Preserve the
-    // quaternary marker quirk from the original shell transport.
+    // quaternary marker quirk from the original shell transport. Selected
+    // extras are separate limits: they keep their own marker and dimming.
     if lanes_shared_cycle(&lanes) {
         let first = lanes.iter().position(Option::is_some);
         for (index, marker) in markers.iter_mut().take(3).enumerate() {
-            if Some(index) != first {
+            if Some(index) != first && !lanes[index].as_ref().is_some_and(|lane| lane.extra) {
                 *marker = None;
             }
         }
-        long.iter_mut().for_each(|flag| *flag = false);
+        for (flag, lane) in long.iter_mut().zip(&lanes) {
+            if !lane.as_ref().is_some_and(|lane| lane.extra) {
+                *flag = false;
+            }
+        }
     }
 
     let mut highlights: Vec<String> = rem
@@ -340,11 +350,15 @@ pub(crate) fn sanitize_field(value: &str) -> String {
 }
 
 /// Assemble up to four lanes. Slots are semantic: primary/secondary/tertiary
-/// map to fixed rows and missing slots stay empty. When every present
-/// positional slot is mirrored by a measured `extraRateWindows` entry, the
-/// pooled layout takes over and lanes come from the extras — a
+/// map to fixed rows and missing slots stay empty. Extra windows selected by
+/// `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` fill the lanes after the last
+/// positional lane, in setting order. Only a provider whose extras are model
+/// pools ([`extras_are_model_pools`]) takes its lanes from the extras (when
+/// every present positional slot is mirrored by a measured extra) — a
 /// `usageKnown:false` extra keeps its lane drawn as an empty track (rem 0, no
-/// marker) so a transiently-thin family does not vanish.
+/// marker) so a transiently-thin family does not vanish. Other providers'
+/// extras are separate limits, never copies of a slot, so a matching window
+/// and reset there is a shared billing cycle, not pooling.
 fn provider_lanes(record: &ProviderRecord, config: &RenderConfig) -> [Option<Lane>; LANE_COUNT] {
     let Some(usage) = record.usage.as_ref() else {
         return [None, None, None, None];
@@ -383,12 +397,14 @@ fn provider_lanes(record: &ProviderRecord, config: &RenderConfig) -> [Option<Lan
         let key = (window.window_minutes(), window.resets_at.as_deref());
         !extra_keys.contains(&key)
     });
-    // A coincidental (windowMinutes, resetsAt) collision between a positional
-    // slot and a single extra is not model pooling; require the extras to
+    // Model-pool providers only (see the doc comment). Require the extras to
     // carry more pools than the positional view exposes (mirror of
     // render.rs::pooled_auto).
     let present_positional = slots.iter().flatten().count();
-    let pooled = !extras.is_empty() && !unmatched && extras.len() > present_positional;
+    let pooled = extras_are_model_pools(&record.provider)
+        && !extras.is_empty()
+        && !unmatched
+        && extras.len() > present_positional;
 
     let mut lanes: [Option<Lane>; LANE_COUNT] = [None, None, None, None];
     if pooled {
@@ -399,6 +415,7 @@ fn provider_lanes(record: &ProviderRecord, config: &RenderConfig) -> [Option<Lan
                     slot: "",
                     reset: String::new(),
                     win: String::new(),
+                    extra: false,
                 }
             } else {
                 lane_from(extra.window.as_ref().expect("extras keep their window"))
@@ -421,6 +438,32 @@ fn provider_lanes(record: &ProviderRecord, config: &RenderConfig) -> [Option<Lan
                 })
                 .unwrap_or("");
                 lane
+            });
+        }
+        let first_free = lanes
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |last| last + 1);
+        let selected = config.selected_extras(&record.provider, &usage.extra_rate_windows);
+        for (lane, extra) in lanes[first_free..].iter_mut().zip(selected) {
+            *lane = Some(if extra.usage_known == Some(false) {
+                Lane {
+                    rem: 0,
+                    slot: "",
+                    reset: String::new(),
+                    win: String::new(),
+                    extra: true,
+                }
+            } else {
+                Lane {
+                    extra: true,
+                    ..lane_from(
+                        extra
+                            .window
+                            .as_ref()
+                            .expect("selected extras keep their window"),
+                    )
+                }
             });
         }
     }
@@ -452,16 +495,19 @@ fn lane_from(window: &UsageWindow) -> Lane {
             .window_minutes
             .map(|minutes| minutes.to_string())
             .unwrap_or_default(),
+        extra: false,
     }
 }
 
 /// Mirror of the shell `showy_quota_shared_cycle` over assembled rows: every
-/// present lane must carry an identical non-empty reset and window, and at
-/// least two lanes must be present.
+/// present positional lane must carry an identical non-empty reset and
+/// window, and at least two must be present. Selected extras do not count:
+/// one sharing the cycle by exact reset string would otherwise switch the
+/// rule on and off as CodexBar's whole-second resets jitter.
 fn lanes_shared_cycle(lanes: &[Option<Lane>; LANE_COUNT]) -> bool {
     let mut reference: Option<(&str, &str)> = None;
     let mut count = 0u32;
-    for lane in lanes.iter().flatten() {
+    for lane in lanes.iter().flatten().filter(|lane| !lane.extra) {
         if lane.reset.is_empty() || lane.win.is_empty() {
             return false;
         }
@@ -918,6 +964,102 @@ mod tests {
         assert_eq!(row[5], "1", "weekly promoted into the primary lane");
         assert_eq!(row[6], "100", "positional weekly wins, not the Spark extra");
         assert_eq!(row[9], "0", "no secondary lane");
+    }
+
+    /// One Weekly slot plus two extras on the same billing cycle. Doubao's
+    /// other plans and Factory's Core pool look like this: more extras than
+    /// slots, one of them matching the slot's (windowMinutes, resetsAt).
+    const SHARED_CYCLE_EXTRAS: &str = r#"[{
+        "provider": "claude",
+        "usage": {
+            "primary": null,
+            "secondary": {"usedPercent": 5, "resetsAt": "2023-11-20T22:13:20Z", "windowMinutes": 10080},
+            "extraRateWindows": [
+                {"id": "claude-weekly-scoped-fable", "title": "Fable only",
+                 "window": {"usedPercent": 40, "resetsAt": "2023-11-20T22:13:20Z", "windowMinutes": 10080}},
+                {"id": "claude-routines", "title": "Daily Routines",
+                 "window": {"usedPercent": 70, "resetsAt": "2023-11-15T22:13:20Z", "windowMinutes": 1440}}
+            ]
+        }
+    }]"#;
+
+    #[test]
+    fn extras_never_take_the_lanes_of_a_provider_other_than_antigravity() {
+        let row = &lines(&emit(
+            SHARED_CYCLE_EXTRAS,
+            &RenderConfig::default(),
+            1_700_000_000,
+            options(),
+        ))[1];
+        assert_eq!(row[6], "95", "the positional Weekly, not an extra");
+        assert_eq!(
+            [&row[9], &row[13], &row[17]],
+            ["0", "0", "0"],
+            "unselected extras draw nothing"
+        );
+    }
+
+    #[test]
+    fn selected_extras_fill_the_lanes_after_the_positional_ones_in_setting_order() {
+        let config = RenderConfig {
+            sketchybar_extra_windows: vec![
+                "claude.claude-routines".into(),
+                "claude.claude-weekly-scoped-*".into(),
+            ],
+            ..RenderConfig::default()
+        };
+        let row = &lines(&emit(
+            SHARED_CYCLE_EXTRAS,
+            &config,
+            1_700_000_000,
+            options(),
+        ))[1];
+        assert_eq!(row[6], "95", "Weekly keeps lane 0");
+        assert_eq!(
+            (&row[9], &row[10]),
+            (&"1".into(), &"30".into()),
+            "routines first"
+        );
+        assert_eq!(
+            (&row[13], &row[14]),
+            (&"1".into(), &"60".into()),
+            "then Fable"
+        );
+        assert_eq!(row[17], "0");
+    }
+
+    #[test]
+    fn a_selected_sub_limit_on_the_weekly_cycle_is_not_a_shared_cycle_whatever_the_jitter() {
+        let config = RenderConfig {
+            sketchybar_extra_windows: vec!["claude.claude-weekly-scoped-*".into()],
+            ..RenderConfig::default()
+        };
+        let now = 1_700_000_000;
+        let equal = lines(&emit(SHARED_CYCLE_EXTRAS, &config, now, options()));
+        let row = &equal[1];
+        assert_eq!(
+            (&row[9], &row[10]),
+            (&"1".into(), &"60".into()),
+            "Fable in lane 1"
+        );
+        // Weekly and Fable carry one reset string, but Fable is a separate
+        // limit: both keep their pacing marker and the weekly dimming.
+        assert!(!row[7].is_empty() && !row[11].is_empty(), "{row:?}");
+        let dimmed = |remaining: i32| {
+            let policy = config.policy("claude", "", Some(10080));
+            argb(&config.severity_color(policy.severity(remaining), true))
+        };
+        assert_eq!((&row[8], &row[12]), (&dimmed(95), &dimmed(60)));
+
+        // CodexBar's whole-second reset lands one second early on another
+        // fetch; the strip must not change.
+        let jittered = SHARED_CYCLE_EXTRAS.replacen(
+            r#""usedPercent": 40, "resetsAt": "2023-11-20T22:13:20Z""#,
+            r#""usedPercent": 40, "resetsAt": "2023-11-20T22:13:19Z""#,
+            1,
+        );
+        assert_ne!(jittered, SHARED_CYCLE_EXTRAS);
+        assert_eq!(lines(&emit(&jittered, &config, now, options())), equal);
     }
 
     #[test]

@@ -84,6 +84,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   SketchyBar's own notch gap (two 1pt anchors at `q`/`e`), and the split is
   re-planned on `front_app_switched`, `display_change`, `system_woke`, and a
   new `showy_quota_layout` event. Reload SketchyBar after enabling.
+- `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` (default empty) draws chosen CodexBar
+  `extraRateWindows` on the SketchyBar strip, in both bodies, as
+  `provider.id` entries; a trailing `*` matches an id prefix, so
+  `claude.claude-weekly-scoped-*` follows Claude's model-scoped weekly limit
+  when it moves to another model. Rows draw a selected window in the lanes
+  after the positional ones; the ring draws it as a bar of its provider's
+  unit with its own pace knob. It dims when the ring or a longer positional
+  window is empty, and it never dims another window. Setting order decides
+  which windows fit.
 
 ### Changed
 - **The standalone Zellij plugin now requires Zellij 0.45.1 or newer.**
@@ -140,6 +149,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   included) no longer forks once per config variable.
 
 ### Fixed
+- The SketchyBar ring body no longer hides a provider's own ring behind an
+  extra window. It dropped a positional window whenever an
+  `extraRateWindows` entry had the same `windowMinutes` and reset string, as
+  if the extra were a copy. Claude's "Fable only" weekly limit resets at the
+  same instant as the all-models Weekly, and CodexBar's whole-second
+  `resetsAt` lands on `…:59:59Z` or `…:00:00Z` per fetch, so after the 5h
+  window went away the strip changed between a lone "Fable only" ring and
+  both rings. The ring now draws each provider from its
+  primary/secondary/tertiary windows only, plus the windows
+  `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects; extras no longer get pool
+  units of their own (`claude.p0`, `cursor.p0` go away). Antigravity keeps
+  its G / C pool units. The rows body takes its lanes from the extras only
+  for Antigravity; for any other provider, separate pools on one billing
+  cycle (Doubao's other plans, Factory's Core pool) no longer replace the
+  positional lanes.
 - `showy-quota serve stop` exits 1 and names the PID when the managed
   `codexbar serve` will not exit, instead of exiting 0 with no message. The PID
   record is kept for `showy-quota serve status`.

@@ -1167,6 +1167,27 @@
       "example": "rows"
     },
     {
+      "key": "SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS",
+      "kdl": null,
+      "type": "csv",
+      "default": "",
+      "scope": [
+        "shell",
+        "native"
+      ],
+      "description": "Extra CodexBar windows SketchyBar also draws, as provider.id entries; a trailing * matches an id prefix. Empty draws only the primary/secondary/tertiary windows.",
+      "shell": {
+        "operator": ":=",
+        "default": ""
+      },
+      "rust": {
+        "field": "sketchybar_extra_windows",
+        "type": "Vec<String>",
+        "default": []
+      },
+      "example": "claude.claude-weekly-scoped-*,cursor.cursor-grok-bot"
+    },
+    {
       "key": "SHOWY_QUOTA_SKETCHYBAR_POPUP",
       "kdl": "sketchybar_popup",
       "type": "string",

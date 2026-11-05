@@ -108,6 +108,10 @@ pub struct RenderConfig {
     /// defaults cannot be shared.
     pub linux_click: String,
     pub linux_open: String,
+    /// `provider.id` entries (trailing `*` = id prefix) naming the
+    /// `extraRateWindows` the SketchyBar bodies draw beside the positional
+    /// windows. Empty: positional windows only. See [`Self::selected_extras`].
+    pub sketchybar_extra_windows: Vec<String>,
 }
 
 include!("config_generated.rs");
@@ -208,6 +212,48 @@ impl RenderConfig {
                 .iter()
                 .any(|value| value == slot || value == "all"),
         }
+    }
+
+    /// The `extraRateWindows` of `provider` that `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS`
+    /// selects, in setting order (the order decides which ones fit), each at
+    /// most once. Selection is by id alone: CodexBar's extras are additional
+    /// limits (model sub-limits, other plans, overage), never copies of the
+    /// positional slots, so no window/reset comparison is involved and reset
+    /// jitter cannot change the result. An extra whose window a visibility
+    /// filter removed, or that carries no `usedPercent`, is not drawn.
+    pub fn selected_extras<'a>(
+        &self,
+        provider: &str,
+        extras: &'a [crate::codexbar::NamedWindow],
+    ) -> Vec<&'a crate::codexbar::NamedWindow> {
+        let mut selected: Vec<&'a crate::codexbar::NamedWindow> = Vec::new();
+        for entry in &self.sketchybar_extra_windows {
+            let Some(pattern) = entry
+                .trim()
+                .strip_prefix(provider)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .filter(|pattern| !pattern.is_empty())
+            else {
+                continue;
+            };
+            let matches = |id: &str| match pattern.strip_suffix('*') {
+                Some(prefix) => id.starts_with(prefix),
+                None => id == pattern,
+            };
+            for extra in extras {
+                let measured = extra
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.used_percent.is_some());
+                if measured
+                    && extra.id.as_deref().is_some_and(matches)
+                    && !selected.iter().any(|seen| std::ptr::eq(*seen, extra))
+                {
+                    selected.push(extra);
+                }
+            }
+        }
+        selected
     }
 
     /// Apply visibility before any layout, countdown, marker or severity decision.
