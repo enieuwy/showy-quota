@@ -21,8 +21,8 @@ use crate::codexbar::{
 };
 use crate::config::RenderConfig;
 use crate::metrics::{error_kind, normalized_status_indicator, sanitize_error_message, ErrorKind};
-use crate::providers::{font_icon, sigil};
-use crate::render::{extra_families, format_countdown, RenderError};
+use crate::providers::{capitalize, display_name, font_icon, sigil};
+use crate::render::{extra_families, format_countdown, window_not_started, RenderError};
 use crate::reset::{epoch_clock, minutes_until, reset_clock, reset_epoch};
 use crate::sketchybar::{
     elapsed_marker_x, marker_percentage_from_x, passes_filters, sort_records, SketchybarOptions,
@@ -590,7 +590,9 @@ fn reset_text(reset: &str, now_epoch: i64, tz: Option<i16>) -> String {
 fn countdown(window: &RingWindow, now_epoch: i64, tz: Option<i16>) -> (String, Option<i64>) {
     match minutes_until(&window.reset, now_epoch, tz) {
         Some(minutes) => (format_countdown(minutes), Some(minutes)),
-        None if window.reset.is_empty() && window.remaining >= 100 => ("idle".into(), None),
+        None if window_not_started(Some(window.reset.as_str()), window.remaining) => {
+            ("idle".into(), None)
+        }
         None => ("?".into(), None),
     }
 }
@@ -1047,27 +1049,6 @@ pub(crate) fn friendly_length(minutes: Option<i64>) -> String {
         Some(minutes) if minutes > 0 && minutes % 60 == 0 => format!("{}h", minutes / 60),
         Some(minutes) if minutes > 0 => format!("{minutes}m"),
         _ => "?".into(),
-    }
-}
-
-fn display_name(provider: &str) -> String {
-    match provider {
-        "codex" => "Codex".into(),
-        "claude" => "Claude".into(),
-        "antigravity" => "Antigravity".into(),
-        "cursor" => "Cursor".into(),
-        "muse" => "Muse".into(),
-        "copilot" => "Copilot".into(),
-        "commandcode" => "Command Code".into(),
-        _ => capitalize(provider),
-    }
-}
-
-fn capitalize(value: &str) -> String {
-    let mut chars = value.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
     }
 }
 

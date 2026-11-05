@@ -2,12 +2,20 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::codexbar::{
-    is_windowless, valid_provider_id, NamedWindow, ProviderRecord, UsageWindow,
-    MAX_USAGE_JSON_BYTES,
+    cache_payload_is_usable, is_errored, is_renderable, is_windowless, valid_provider_id,
+    NamedWindow, ProviderRecord, UsageWindow, MAX_USAGE_JSON_BYTES,
 };
-use crate::config::RenderConfig;
-use crate::render::RenderError;
-use crate::reset::minutes_until;
+use crate::config::{RenderConfig, ThresholdPolicy};
+use crate::palette::Severity;
+use crate::providers::{capitalize, display_name};
+use crate::render::{provider_sigil, window_not_started, RenderError};
+use crate::reset::{minutes_until_epoch, parse_offset_datetime, reset_epoch};
+use crate::sketchybar::{elapsed_marker_x, marker_percentage_from_x};
+
+/// Pace resolution when the caller names none: the stock SketchyBar slider
+/// width (`SHOWY_QUOTA_PNG_BAR_W`), so every surface quantizes the
+/// time-left marker the same way.
+pub const DEFAULT_PACE_WIDTH: i64 = 80;
 
 #[derive(Serialize)]
 pub(crate) struct ProviderMetric {
@@ -20,14 +28,17 @@ pub(crate) struct ProviderMetric {
     /// quota"; both look like a failing request from the outside.
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<StatusMetric>,
-    error: Option<ErrorMetric>,
+    pub(crate) error: Option<ErrorMetric>,
 }
 
-#[derive(Serialize)]
-struct StatusMetric {
+#[derive(Clone, Serialize)]
+pub(crate) struct StatusMetric {
     indicator: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
+    /// The status page's own wording (`Partial outage`), when it sends one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -41,6 +52,9 @@ pub(crate) struct WindowsMetric {
 pub(crate) struct WindowMetric {
     pub(crate) severity: crate::palette::Severity,
     pub(crate) policy: crate::config::ThresholdPolicy,
+    /// `rateWindowLabels[slot]`, else the window's horizon (`Weekly`,
+    /// `5-hour`), else the capitalised slot.
+    pub(crate) label: String,
     #[serde(rename = "usedPercent")]
     pub(crate) used_percent: i32,
     #[serde(rename = "remainingPercent")]
@@ -53,6 +67,8 @@ pub(crate) struct WindowMetric {
     window_minutes: Option<i64>,
     #[serde(rename = "minutesUntilReset")]
     pub(crate) minutes_until_reset: Option<i64>,
+    #[serde(flatten)]
+    timing: Timing,
 }
 
 #[derive(Serialize)]
@@ -60,6 +76,8 @@ pub(crate) struct ExtraWindowMetric {
     pub(crate) severity: Option<crate::palette::Severity>,
     pub(crate) policy: crate::config::ThresholdPolicy,
     pub(crate) title: Option<String>,
+    /// The title, else the window's horizon, else `Extra`.
+    pub(crate) label: String,
     #[serde(rename = "usageKnown")]
     pub(crate) usage_known: bool,
     #[serde(rename = "usedPercent")]
@@ -74,15 +92,36 @@ pub(crate) struct ExtraWindowMetric {
     window_minutes: Option<i64>,
     #[serde(rename = "minutesUntilReset")]
     pub(crate) minutes_until_reset: Option<i64>,
+    #[serde(flatten)]
+    timing: Timing,
 }
 
-#[derive(Serialize)]
-struct ErrorMetric {
+/// Reset facts derived once from a window's reset and length, with the same
+/// reset parser and pace math every renderer uses.
+#[derive(Clone, Copy, Default, Serialize)]
+struct Timing {
+    #[serde(rename = "resetsAtEpoch")]
+    resets_at_epoch: Option<i64>,
+    /// The reset time has passed: the measurement describes a window that
+    /// is already over.
+    expired: bool,
+    /// The reset is closer than the window policy's `time` minutes: the
+    /// renderers draw this countdown in the warning colour.
+    urgent: bool,
+    /// Fraction of the window still to run (0–1), the renderers' pacing
+    /// marker quantized at the pace width. `None` without a parseable reset
+    /// and a window length.
+    #[serde(rename = "timeLeftFraction")]
+    time_left_fraction: Option<f64>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct ErrorMetric {
     kind: ErrorKind,
     message: String,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ErrorKind {
     Auth,
@@ -95,8 +134,9 @@ pub fn emit_provider_metrics(
     payload: &[u8],
     config: &RenderConfig,
     now_epoch: i64,
+    pace_width: i64,
 ) -> Result<String, RenderError> {
-    let metrics = provider_metrics(payload, config, now_epoch)?;
+    let metrics = provider_metrics_filtered(payload, config, now_epoch, pace_width)?.metrics;
     serde_json::to_string(&metrics).map_err(|_| RenderError::InvalidPayload)
 }
 
@@ -113,8 +153,9 @@ pub fn emit_provider_metrics_with_visible(
     payload: &[u8],
     config: &RenderConfig,
     now_epoch: i64,
+    pace_width: i64,
 ) -> Result<MetricsWithVisible, RenderError> {
-    let filtered = provider_metrics_filtered(payload, config, now_epoch)?;
+    let filtered = provider_metrics_filtered(payload, config, now_epoch, pace_width)?;
     let rendered =
         serde_json::to_string(&filtered.metrics).map_err(|_| RenderError::InvalidPayload)?;
     Ok(MetricsWithVisible {
@@ -128,36 +169,108 @@ pub(crate) fn provider_metrics(
     config: &RenderConfig,
     now_epoch: i64,
 ) -> Result<Vec<ProviderMetric>, RenderError> {
-    provider_metrics_filtered(payload, config, now_epoch).map(|filtered| filtered.metrics)
+    provider_metrics_filtered(payload, config, now_epoch, DEFAULT_PACE_WIDTH)
+        .map(|filtered| filtered.metrics)
 }
 
 pub(crate) struct FilteredMetrics {
     pub(crate) metrics: Vec<ProviderMetric>,
+    /// The record behind each metric row, same order, as CodexBar sent it
+    /// (before window visibility). Filled by [`provider_metrics_presented`]
+    /// only; presentation reads the fields metrics do not carry.
+    pub(crate) records: Vec<ProviderRecord>,
     pub(crate) visible_providers: Vec<String>,
+    /// Valid records in the payload, before any filter.
+    pub(crate) total: usize,
+    /// Records that could draw (renderable or errored) after window
+    /// visibility, before the provider filters.
+    pub(crate) candidates: usize,
 }
+
 pub(crate) fn provider_metrics_filtered(
     payload: &[u8],
     config: &RenderConfig,
     now_epoch: i64,
+    pace_width: i64,
 ) -> Result<FilteredMetrics, RenderError> {
-    let mut records = parse_display_payload(payload)?;
-    config.filter_windows(&mut records);
+    collect_metrics(payload, config, now_epoch, pace_width, false)
+}
+
+/// [`provider_metrics_filtered`] that also keeps each row's original record
+/// for [`provider_presentations`].
+pub(crate) fn provider_metrics_presented(
+    payload: &[u8],
+    config: &RenderConfig,
+    now_epoch: i64,
+    pace_width: i64,
+) -> Result<FilteredMetrics, RenderError> {
+    collect_metrics(payload, config, now_epoch, pace_width, true)
+}
+
+fn collect_metrics(
+    payload: &[u8],
+    config: &RenderConfig,
+    now_epoch: i64,
+    pace_width: i64,
+    keep_records: bool,
+) -> Result<FilteredMetrics, RenderError> {
+    let values = parse_display_array(payload)?;
+    // The state surface reports a cache, so it applies the fetcher's cache
+    // rule: a non-empty array with no usable record is not a cache at all,
+    // and must not read as an available, empty one.
+    if keep_records && !cache_payload_is_usable(&values) {
+        return Err(RenderError::InvalidPayload);
+    }
+    let parsed = display_records(values);
+    let total = parsed.len();
+    // Window visibility drops a record whose every window is hidden, so the
+    // original of each survivor travels beside it rather than by index.
+    let records: Vec<(ProviderRecord, Option<ProviderRecord>)> = if keep_records {
+        parsed
+            .into_iter()
+            .filter_map(|record| {
+                let original = record.clone();
+                let mut one = vec![record];
+                config.filter_windows(&mut one);
+                one.pop().map(|visible| (visible, Some(original)))
+            })
+            .collect()
+    } else {
+        let mut parsed = parsed;
+        config.filter_windows(&mut parsed);
+        parsed.into_iter().map(|record| (record, None)).collect()
+    };
+    let candidates = records
+        .iter()
+        .filter(|(record, _)| is_renderable(record) || is_errored(record))
+        .count();
     let mut visible_providers: Vec<String> = records
         .iter()
-        .filter(|record| passes_provider_filters(record, config))
-        .map(|record| record.provider.clone())
+        .filter(|(record, _)| passes_provider_filters(record, config))
+        .map(|(record, _)| record.provider.clone())
         .collect();
     visible_providers.sort();
     visible_providers.dedup();
-    let mut metrics: Vec<ProviderMetric> = records
-        .iter()
-        .filter(|record| passes_provider_filters(record, config))
-        .filter_map(|record| provider_metric(record, config, now_epoch))
+    let mut rows: Vec<(ProviderMetric, Option<ProviderRecord>)> = records
+        .into_iter()
+        .filter(|(record, _)| passes_provider_filters(record, config))
+        .filter_map(|(record, original)| {
+            provider_metric(&record, config, now_epoch, pace_width).map(|metric| (metric, original))
+        })
         .collect();
-    sort_metrics(&mut metrics, config);
+    sort_metrics(&mut rows, config);
+    let mut metrics = Vec::with_capacity(rows.len());
+    let mut records = Vec::new();
+    for (metric, original) in rows {
+        metrics.push(metric);
+        records.extend(original);
+    }
     Ok(FilteredMetrics {
         metrics,
+        records,
         visible_providers,
+        total,
+        candidates,
     })
 }
 
@@ -165,6 +278,10 @@ pub(crate) fn provider_metrics_filtered(
 /// ignored so one bad provider cannot discard an otherwise usable snapshot;
 /// only transport-level failures are fatal.
 pub(crate) fn parse_display_payload(payload: &[u8]) -> Result<Vec<ProviderRecord>, RenderError> {
+    Ok(display_records(parse_display_array(payload)?))
+}
+
+fn parse_display_array(payload: &[u8]) -> Result<Vec<Value>, RenderError> {
     if payload.len() > MAX_USAGE_JSON_BYTES {
         return Err(RenderError::InvalidPayload);
     }
@@ -172,21 +289,26 @@ pub(crate) fn parse_display_payload(payload: &[u8]) -> Result<Vec<ProviderRecord
     let Value::Array(records) = value else {
         return Err(RenderError::InvalidPayload);
     };
-    Ok(records
+    Ok(records)
+}
+
+fn display_records(records: Vec<Value>) -> Vec<ProviderRecord> {
+    records
         .into_iter()
         .filter_map(|record| serde_json::from_value::<ProviderRecord>(record).ok())
         .filter(|record| valid_provider_id(&record.provider))
-        .collect())
+        .collect()
 }
 
 fn provider_metric(
     record: &ProviderRecord,
     config: &RenderConfig,
     now_epoch: i64,
+    pace_width: i64,
 ) -> Option<ProviderMetric> {
     let has_renderable_window = has_renderable_window(record);
     match (record.error.as_ref(), has_renderable_window) {
-        (None, true) => Some(renderable_metric(record, config, now_epoch)),
+        (None, true) => Some(renderable_metric(record, config, now_epoch, pace_width)),
         // An error beside usable usage (the fetch keeps last-known usage
         // next to a fresh error) must stay visible in metrics: the rows and
         // ring bodies draw an errored provider greyed with no lanes, so the
@@ -208,40 +330,28 @@ fn renderable_metric(
     record: &ProviderRecord,
     config: &RenderConfig,
     now_epoch: i64,
+    pace_width: i64,
 ) -> ProviderMetric {
     let usage = record
         .usage
         .as_ref()
         .expect("renderable metric requires usage");
+    let slot = |window: Option<&UsageWindow>, slot: &str| {
+        window_metric(window, config, now_epoch, pace_width, record, slot)
+    };
     ProviderMetric {
         provider: record.provider.clone(),
         windows: WindowsMetric {
-            primary: window_metric(
-                usage.primary.as_ref(),
-                config,
-                now_epoch,
-                &record.provider,
-                "primary",
-            ),
-            secondary: window_metric(
-                usage.secondary.as_ref(),
-                config,
-                now_epoch,
-                &record.provider,
-                "secondary",
-            ),
-            tertiary: window_metric(
-                usage.tertiary.as_ref(),
-                config,
-                now_epoch,
-                &record.provider,
-                "tertiary",
-            ),
+            primary: slot(usage.primary.as_ref(), "primary"),
+            secondary: slot(usage.secondary.as_ref(), "secondary"),
+            tertiary: slot(usage.tertiary.as_ref(), "tertiary"),
         },
         extra_rate_windows: usage
             .extra_rate_windows
             .iter()
-            .map(|extra| extra_window_metric(extra, config, now_epoch, &record.provider))
+            .map(|extra| {
+                extra_window_metric(extra, config, now_epoch, pace_width, &record.provider)
+            })
             .collect(),
         status: status_metric(record),
         error: None,
@@ -254,13 +364,8 @@ fn renderable_metric(
 /// indicator must never appear in one surface and vanish from another.
 pub(crate) fn normalized_status_indicator(record: &ProviderRecord) -> Option<String> {
     let indicator = record.status.as_ref()?.indicator.as_deref()?;
-    let cleaned: String = indicator
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>()
-        .trim()
-        .to_owned();
-    if cleaned.is_empty() || cleaned == "none" {
+    let cleaned = clean_text(indicator)?;
+    if cleaned == "none" {
         return None;
     }
     Some(cleaned)
@@ -268,19 +373,20 @@ pub(crate) fn normalized_status_indicator(record: &ProviderRecord) -> Option<Str
 
 fn status_metric(record: &ProviderRecord) -> Option<StatusMetric> {
     let indicator = normalized_status_indicator(record)?;
-    let url = record
-        .status
-        .as_ref()
-        .and_then(|status| status.url.clone())
-        .map(|url| {
-            url.chars()
-                .filter(|c| !c.is_control())
-                .collect::<String>()
-                .trim()
-                .to_owned()
-        })
-        .filter(|url| !url.is_empty());
-    Some(StatusMetric { indicator, url })
+    let status = record.status.as_ref()?;
+    Some(StatusMetric {
+        indicator,
+        url: status.url.as_deref().and_then(clean_text),
+        description: status.description.as_deref().and_then(clean_text),
+    })
+}
+
+/// Payload text for a display surface: control characters dropped and
+/// trimmed; nothing left reads as absent.
+fn clean_text(text: &str) -> Option<String> {
+    let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 fn error_metric(record: &ProviderRecord, error: &Value) -> ProviderMetric {
@@ -325,31 +431,98 @@ fn has_renderable_window(record: &ProviderRecord) -> bool {
     })
 }
 
+/// A positional window's name: CodexBar's `rateWindowLabels[slot]`, else its
+/// horizon, else the slot itself.
+fn slot_label(record: &ProviderRecord, slot: &str, minutes: Option<i64>) -> String {
+    record
+        .rate_window_labels
+        .get(slot)
+        .and_then(|label| clean_text(label))
+        .or_else(|| horizon_label(minutes))
+        .unwrap_or_else(|| capitalize(slot))
+}
+
+/// An extra window's name: its title (`Grok Bot`), else its horizon.
+fn extra_label(extra: &NamedWindow) -> String {
+    extra
+        .title
+        .as_deref()
+        .and_then(clean_text)
+        .or_else(|| horizon_label(extra.window.as_ref().and_then(UsageWindow::window_minutes)))
+        .unwrap_or_else(|| String::from("Extra"))
+}
+
+/// `Weekly`, `Monthly`, `Daily`, `3-day`, `5-hour` or `90-minute`.
+fn horizon_label(minutes: Option<i64>) -> Option<String> {
+    Some(match minutes.filter(|minutes| *minutes > 0)? {
+        10_080 => String::from("Weekly"),
+        43_200 => String::from("Monthly"),
+        1_440 => String::from("Daily"),
+        minutes if minutes % 1_440 == 0 => format!("{}-day", minutes / 1_440),
+        minutes if minutes % 60 == 0 => format!("{}-hour", minutes / 60),
+        minutes => format!("{minutes}-minute"),
+    })
+}
+
+/// Minutes to the reset plus the [`Timing`] facts, from one reset parse.
+fn reset_facts(
+    window: &UsageWindow,
+    policy: ThresholdPolicy,
+    config: &RenderConfig,
+    now_epoch: i64,
+    pace_width: i64,
+) -> (Option<i64>, Timing) {
+    let tz = config.reset_description_timezone_offset_minutes;
+    let Some(reset) = window.reset_value() else {
+        return (None, Timing::default());
+    };
+    let resets_at_epoch = reset_epoch(reset, now_epoch, tz);
+    let minutes_until_reset =
+        resets_at_epoch.and_then(|epoch| minutes_until_epoch(epoch, now_epoch));
+    let expired = resets_at_epoch.is_some_and(|epoch| epoch <= now_epoch);
+    let pace_width = pace_width.clamp(2, 4_096);
+    let time_left_fraction = window
+        .window_minutes()
+        .and_then(|minutes| {
+            elapsed_marker_x(reset, &minutes.to_string(), now_epoch, pace_width, tz)
+        })
+        .and_then(|marker| marker_percentage_from_x(marker, pace_width))
+        .map(|percent| percent as f64 / 100.0);
+    (
+        minutes_until_reset,
+        Timing {
+            resets_at_epoch,
+            expired,
+            urgent: !expired && minutes_until_reset.is_some_and(|minutes| minutes < policy.time),
+            time_left_fraction,
+        },
+    )
+}
+
 fn window_metric(
     window: Option<&UsageWindow>,
     config: &RenderConfig,
     now_epoch: i64,
-    provider: &str,
+    pace_width: i64,
+    record: &ProviderRecord,
     slot: &str,
 ) -> Option<WindowMetric> {
     let window = window?;
     let used_percent = numeric_percent(window.used_percent)?;
-    let policy = config.policy(provider, slot, window.window_minutes());
+    let minutes = window.window_minutes();
+    let policy = config.policy(&record.provider, slot, minutes);
+    let (minutes_until_reset, timing) = reset_facts(window, policy, config, now_epoch, pace_width);
     Some(WindowMetric {
         severity: policy.severity(100 - used_percent),
         policy,
+        label: slot_label(record, slot, minutes),
         used_percent,
         remaining_percent: 100 - used_percent,
         resets_at: window.resets_at.clone(),
         reset_description: window.reset_description.clone(),
-        window_minutes: window.window_minutes(),
-        minutes_until_reset: window.reset_value().and_then(|reset| {
-            minutes_until(
-                reset,
-                now_epoch,
-                config.reset_description_timezone_offset_minutes,
-            )
-        }),
+        window_minutes: minutes,
+        minutes_until_reset,
+        timing,
     })
 }
 
@@ -357,38 +530,39 @@ fn extra_window_metric(
     extra: &NamedWindow,
     config: &RenderConfig,
     now_epoch: i64,
+    pace_width: i64,
     provider: &str,
 ) -> ExtraWindowMetric {
-    let metric = if extra.usage_known == Some(false) {
-        None
-    } else {
-        window_metric(extra.window.as_ref(), config, now_epoch, provider, "")
-    };
-
-    match metric {
-        Some(metric) => ExtraWindowMetric {
-            severity: Some(metric.severity),
-            policy: metric.policy,
-            title: extra.title.clone(),
-            usage_known: true,
-            used_percent: Some(metric.used_percent),
-            remaining_percent: Some(metric.remaining_percent),
-            resets_at: metric.resets_at,
-            reset_description: metric.reset_description,
-            window_minutes: metric.window_minutes,
-            minutes_until_reset: metric.minutes_until_reset,
-        },
+    let window = extra.window.as_ref();
+    let minutes = window.and_then(UsageWindow::window_minutes);
+    let policy = config.policy(provider, "", minutes);
+    let measured = window
+        .filter(|_| extra.usage_known != Some(false))
+        .and_then(|window| Some((window, numeric_percent(window.used_percent)?)));
+    match measured {
+        Some((window, used_percent)) => {
+            let (minutes_until_reset, timing) =
+                reset_facts(window, policy, config, now_epoch, pace_width);
+            ExtraWindowMetric {
+                severity: Some(policy.severity(100 - used_percent)),
+                policy,
+                title: extra.title.clone(),
+                label: extra_label(extra),
+                usage_known: true,
+                used_percent: Some(used_percent),
+                remaining_percent: Some(100 - used_percent),
+                resets_at: window.resets_at.clone(),
+                reset_description: window.reset_description.clone(),
+                window_minutes: minutes,
+                minutes_until_reset,
+                timing,
+            }
+        }
         None => ExtraWindowMetric {
             severity: None,
-            policy: config.policy(
-                provider,
-                "",
-                extra
-                    .window
-                    .as_ref()
-                    .and_then(|window| window.window_minutes()),
-            ),
+            policy,
             title: extra.title.clone(),
+            label: extra_label(extra),
             usage_known: false,
             used_percent: None,
             remaining_percent: None,
@@ -396,7 +570,402 @@ fn extra_window_metric(
             reset_description: None,
             window_minutes: None,
             minutes_until_reset: None,
+            timing: Timing::default(),
         },
+    }
+}
+
+// ── presentation ───────────────────────────────────────────────────────
+
+/// One provider's slice freshness, as the state surface computed it for
+/// `providerFreshness`.
+#[derive(Clone, Serialize)]
+pub(crate) struct SliceFreshness {
+    pub(crate) source: String,
+    #[serde(rename = "updatedAt")]
+    pub(crate) updated_at: Option<i64>,
+    #[serde(rename = "ageSeconds")]
+    pub(crate) age_seconds: Option<i64>,
+    pub(crate) stale: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ProviderState {
+    Fresh,
+    Stale,
+    Error,
+}
+
+/// Everything a pane needs to draw one provider, with every number decided
+/// here: the same policy, severity, reset and pace math as the bars.
+#[derive(Serialize)]
+pub(crate) struct ProviderPresentation {
+    id: String,
+    name: String,
+    tag: String,
+    plan: Option<String>,
+    pub(crate) state: ProviderState,
+    /// The sanitized error message when `state` is `error`.
+    reason: Option<String>,
+    error: Option<ErrorMetric>,
+    source: String,
+    #[serde(rename = "updatedAt")]
+    updated_at: Option<i64>,
+    #[serde(rename = "ageSeconds")]
+    age_seconds: Option<i64>,
+    stale: bool,
+    /// Visible windows in slot order, then every extra rate window. An
+    /// errored provider keeps the last-known windows the fetcher carried.
+    windows: Vec<PresentedWindow>,
+    /// `slot` of the window with the least quota left, among measured
+    /// windows whose reset has not passed; ties keep the earlier window.
+    #[serde(rename = "worstWindow")]
+    worst_window: Option<String>,
+    /// 1-based rank of the worst window's remaining quota across fresh
+    /// providers, tightest first; ties keep render order.
+    #[serde(rename = "quotaRank")]
+    quota_rank: Option<usize>,
+    #[serde(skip)]
+    worst_remaining: Option<i32>,
+    status: Option<StatusMetric>,
+    extras: Extras,
+}
+
+#[derive(Serialize)]
+struct PresentedWindow {
+    /// `primary`, `secondary`, `tertiary`, or `extra:<n>` (1-based position
+    /// in `usage.extraRateWindows`).
+    slot: String,
+    label: String,
+    /// A real measurement: `usedPercent` is a number.
+    #[serde(rename = "usageKnown")]
+    usage_known: bool,
+    /// The window has not started: it reports no usage yet (percents stay
+    /// null), or it measured zero use and has no reset to count down to.
+    idle: bool,
+    #[serde(rename = "usedPercent")]
+    used_percent: Option<i32>,
+    #[serde(rename = "remainingPercent")]
+    remaining_percent: Option<i32>,
+    severity: Option<Severity>,
+    policy: ThresholdPolicy,
+    #[serde(rename = "resetsAt")]
+    resets_at: Option<String>,
+    #[serde(rename = "resetDescription")]
+    reset_description: Option<String>,
+    #[serde(rename = "windowMinutes")]
+    window_minutes: Option<i64>,
+    #[serde(rename = "minutesUntilReset")]
+    minutes_until_reset: Option<i64>,
+    #[serde(flatten)]
+    timing: Timing,
+}
+
+#[derive(Serialize)]
+struct Extras {
+    cost: Option<CostFacts>,
+    credits: Option<CreditFacts>,
+    #[serde(rename = "bankedResets")]
+    banked_resets: Option<BankedResets>,
+    details: Vec<DetailFacts>,
+}
+
+/// `usage.providerCost`: spend against a money cap, or a balance.
+#[derive(Serialize)]
+struct CostFacts {
+    period: Option<String>,
+    used: Option<f64>,
+    limit: Option<f64>,
+    balance: Option<f64>,
+    #[serde(rename = "currencyCode")]
+    currency_code: Option<String>,
+    /// Spend ran past a positive cap.
+    overspent: bool,
+}
+
+/// Top-level `credits`: a prepaid balance.
+#[derive(Serialize)]
+struct CreditFacts {
+    remaining: f64,
+    #[serde(rename = "updatedAt")]
+    updated_at: Option<i64>,
+}
+
+/// `usage.codexResetCredits`: banked rate-limit resets.
+#[derive(Serialize)]
+struct BankedResets {
+    #[serde(rename = "availableCount")]
+    available_count: i64,
+    /// Earliest expiry among the available credits.
+    #[serde(rename = "soonestExpiresAt")]
+    soonest_expires_at: Option<i64>,
+}
+
+/// One `usage.details[].rows[]` entry, verbatim text.
+#[derive(Serialize)]
+struct DetailFacts {
+    label: String,
+    value: String,
+    #[serde(rename = "secondaryValue")]
+    secondary_value: Option<String>,
+}
+
+/// Presentation rows for the metric rows `filtered` holds, same order. The
+/// rows must come from [`provider_metrics_presented`], which keeps each
+/// record as CodexBar sent it.
+pub(crate) fn provider_presentations(
+    filtered: &FilteredMetrics,
+    config: &RenderConfig,
+    now_epoch: i64,
+    pace_width: i64,
+    freshness: impl Fn(&str) -> SliceFreshness,
+) -> Vec<ProviderPresentation> {
+    let mut providers: Vec<ProviderPresentation> = filtered
+        .metrics
+        .iter()
+        .zip(&filtered.records)
+        .map(|(metric, record)| {
+            provider_presentation(
+                metric,
+                record,
+                config,
+                now_epoch,
+                pace_width,
+                freshness(&record.provider),
+            )
+        })
+        .collect();
+    let mut ranked: Vec<usize> = (0..providers.len())
+        .filter(|&index| {
+            providers[index].state == ProviderState::Fresh
+                && providers[index].worst_remaining.is_some()
+        })
+        .collect();
+    ranked.sort_by_key(|&index| (providers[index].worst_remaining, index));
+    for (rank, index) in ranked.into_iter().enumerate() {
+        providers[index].quota_rank = Some(rank + 1);
+    }
+    providers
+}
+
+fn provider_presentation(
+    metric: &ProviderMetric,
+    record: &ProviderRecord,
+    config: &RenderConfig,
+    now_epoch: i64,
+    pace_width: i64,
+    freshness: SliceFreshness,
+) -> ProviderPresentation {
+    let name = display_name(&record.provider);
+    let windows = presented_windows(record, config, now_epoch, pace_width);
+    let worst = windows
+        .iter()
+        .filter(|window| window.usage_known && !window.timing.expired)
+        .min_by_key(|window| window.remaining_percent);
+    let state = if metric.error.is_some() {
+        ProviderState::Error
+    } else if freshness.stale {
+        ProviderState::Stale
+    } else {
+        ProviderState::Fresh
+    };
+    ProviderPresentation {
+        id: record.provider.clone(),
+        tag: provider_sigil(&record.provider),
+        plan: plan(record, &name),
+        name,
+        state,
+        reason: metric.error.as_ref().map(|error| error.message.clone()),
+        error: metric.error.clone(),
+        source: freshness.source,
+        updated_at: freshness.updated_at,
+        age_seconds: freshness.age_seconds,
+        stale: freshness.stale,
+        worst_window: worst.map(|window| window.slot.clone()),
+        worst_remaining: worst.and_then(|window| window.remaining_percent),
+        quota_rank: None,
+        windows,
+        status: status_metric(record),
+        extras: extras(record),
+    }
+}
+
+/// Every window the bars may show for the record: window visibility
+/// applies, a positional slot without usage stays as an idle row, and
+/// every extra rate window keeps its place, measured or not.
+fn presented_windows(
+    record: &ProviderRecord,
+    config: &RenderConfig,
+    now_epoch: i64,
+    pace_width: i64,
+) -> Vec<PresentedWindow> {
+    let Some(usage) = record.usage.as_ref() else {
+        return Vec::new();
+    };
+    let mut windows = Vec::new();
+    for (slot, window) in [
+        ("primary", usage.primary.as_ref()),
+        ("secondary", usage.secondary.as_ref()),
+        ("tertiary", usage.tertiary.as_ref()),
+    ] {
+        let Some(window) = window else {
+            continue;
+        };
+        let minutes = window.window_minutes();
+        if !config.window_enabled(slot, minutes) {
+            continue;
+        }
+        windows.push(presented_window(
+            slot.to_owned(),
+            slot_label(record, slot, minutes),
+            Some(window),
+            config.policy(&record.provider, slot, minutes),
+            config,
+            now_epoch,
+            pace_width,
+        ));
+    }
+    for (index, extra) in usage.extra_rate_windows.iter().enumerate() {
+        let minutes = extra.window.as_ref().and_then(UsageWindow::window_minutes);
+        if !config.extra_window_enabled(minutes) {
+            continue;
+        }
+        windows.push(presented_window(
+            format!("extra:{}", index + 1),
+            extra_label(extra),
+            extra
+                .window
+                .as_ref()
+                .filter(|_| extra.usage_known != Some(false)),
+            config.policy(&record.provider, "", minutes),
+            config,
+            now_epoch,
+            pace_width,
+        ));
+    }
+    windows
+}
+
+/// `window` is `None` for a placeholder: every number stays null.
+fn presented_window(
+    slot: String,
+    label: String,
+    window: Option<&UsageWindow>,
+    policy: ThresholdPolicy,
+    config: &RenderConfig,
+    now_epoch: i64,
+    pace_width: i64,
+) -> PresentedWindow {
+    let used_percent = window.and_then(|window| numeric_percent(window.used_percent));
+    let (minutes_until_reset, timing) = window.map_or((None, Timing::default()), |window| {
+        reset_facts(window, policy, config, now_epoch, pace_width)
+    });
+    PresentedWindow {
+        slot,
+        label,
+        usage_known: used_percent.is_some(),
+        // Not started: a window that reports no usage (its percents stay
+        // null), or one measured at zero use with no reset to count down to,
+        // which every renderer labels `idle`.
+        idle: window.is_some_and(|window| match used_percent {
+            Some(used) => window_not_started(window.reset_value(), i64::from(100 - used)),
+            None => true,
+        }),
+        used_percent,
+        remaining_percent: used_percent.map(|used| 100 - used),
+        severity: used_percent.map(|used| policy.severity(100 - used)),
+        policy,
+        resets_at: window.and_then(|window| window.resets_at.clone()),
+        reset_description: window.and_then(|window| window.reset_description.clone()),
+        window_minutes: window.and_then(UsageWindow::window_minutes),
+        minutes_until_reset,
+        timing,
+    }
+}
+
+/// The account plan beside the name: CodexBar's `loginMethod` without a
+/// repeated provider name (`Claude Max 20x` → `Max 20x`), capitalised when
+/// CodexBar sends it lowercase (`pro` → `Pro`).
+fn plan(record: &ProviderRecord, name: &str) -> Option<String> {
+    let usage = record.usage.as_ref()?;
+    let raw = usage.login_method.as_deref().or_else(|| {
+        usage
+            .identity
+            .as_ref()
+            .and_then(|identity| identity.login_method.as_deref())
+    })?;
+    let cleaned = clean_text(raw)?;
+    let plan = cleaned
+        .strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix(' '))
+        .map(str::trim)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(&cleaned);
+    Some(if plan.chars().any(char::is_uppercase) {
+        plan.to_owned()
+    } else {
+        capitalize(plan)
+    })
+}
+
+fn extras(record: &ProviderRecord) -> Extras {
+    let usage = record.usage.as_ref();
+    let cost = usage
+        .and_then(|usage| usage.provider_cost.as_ref())
+        .filter(|cost| cost.used.is_some() || cost.limit.is_some() || cost.balance.is_some())
+        .map(|cost| CostFacts {
+            period: cost.period.as_deref().and_then(clean_text),
+            used: cost.used,
+            limit: cost.limit,
+            balance: cost.balance,
+            currency_code: cost.currency_code.as_deref().and_then(clean_text),
+            overspent: matches!((cost.used, cost.limit), (Some(used), Some(limit)) if limit > 0.0 && used > limit),
+        });
+    let credits = record.credits.as_ref().and_then(|credits| {
+        Some(CreditFacts {
+            remaining: credits.remaining?,
+            updated_at: credits
+                .updated_at
+                .as_deref()
+                .and_then(parse_offset_datetime),
+        })
+    });
+    let banked_resets = usage
+        .and_then(|usage| usage.codex_reset_credits.as_ref())
+        .and_then(|resets| {
+            Some(BankedResets {
+                available_count: resets.available_count?,
+                soonest_expires_at: resets
+                    .credits
+                    .iter()
+                    .filter(|credit| credit.status.as_deref() == Some("available"))
+                    .filter_map(|credit| credit.expires_at.as_deref())
+                    .filter_map(parse_offset_datetime)
+                    .min(),
+            })
+        });
+    let details = usage
+        .map(|usage| {
+            usage
+                .details
+                .iter()
+                .flat_map(|section| &section.rows)
+                .filter_map(|row| {
+                    Some(DetailFacts {
+                        label: clean_text(row.label.as_deref()?)?,
+                        value: clean_text(row.value.as_deref()?)?,
+                        secondary_value: row.secondary_value.as_deref().and_then(clean_text),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Extras {
+        cost,
+        credits,
+        banked_resets,
+        details,
     }
 }
 
@@ -519,7 +1088,7 @@ fn match_email(chars: &[char], start: usize) -> Option<usize> {
 }
 
 // Replace maximal runs of >= 20 credential-shaped chars with a placeholder.
-// A superset of the shell's hex/base64/bearer-token redactions.
+// Covers hex, base64 and bearer/token bodies alike.
 fn redact_secret_runs(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
@@ -552,9 +1121,9 @@ fn redact_home(input: &str) -> String {
 }
 
 // Strip credential/identity material from a provider error message before it
-// crosses the CLI/plugin output boundary (logs, pasted diagnostics). Mirrors the
-// shell `sanitize_error_message` in bin/showy-quota-state so every consumer of
-// the metrics renderer is protected, not only the shell-state wrapper.
+// crosses the CLI/plugin output boundary (logs, pasted diagnostics, the
+// `showy-quota-state` document). Every consumer of the metrics renderer is
+// protected, not only the state surface.
 pub(crate) fn sanitize_error_message(value: &Value) -> String {
     let raw = match value {
         Value::Null => String::new(),
@@ -594,13 +1163,13 @@ pub(crate) fn error_kind(message: &str) -> ErrorKind {
     }
 }
 
-fn sort_metrics(metrics: &mut [ProviderMetric], config: &RenderConfig) {
+fn sort_metrics<T>(rows: &mut [(ProviderMetric, T)], config: &RenderConfig) {
     if !config.providers.is_empty() {
         let order = &config.providers;
-        metrics.sort_by(|a, b| metric_cmp(a, b, order));
+        rows.sort_by(|a, b| metric_cmp(&a.0, &b.0, order));
     } else if !config.provider_order.is_empty() {
         let order = &config.provider_order;
-        metrics.sort_by(|a, b| metric_cmp(a, b, order));
+        rows.sort_by(|a, b| metric_cmp(&a.0, &b.0, order));
     }
 }
 
@@ -674,7 +1243,7 @@ mod tests {
     }
 
     fn emit(payload: &[u8]) -> String {
-        emit_provider_metrics(payload, &config(), NOW).expect("metrics json")
+        emit_provider_metrics(payload, &config(), NOW, DEFAULT_PACE_WIDTH).expect("metrics json")
     }
 
     fn emit_value(payload: &[u8]) -> Value {
@@ -784,7 +1353,7 @@ mod tests {
             br#"42"#.as_slice(),
         ] {
             assert!(matches!(
-                emit_provider_metrics(payload, &config(), NOW),
+                emit_provider_metrics(payload, &config(), NOW, DEFAULT_PACE_WIDTH),
                 Err(RenderError::InvalidPayload)
             ));
         }

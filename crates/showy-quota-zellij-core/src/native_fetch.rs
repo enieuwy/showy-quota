@@ -17,6 +17,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use showy_quota_zellij_core::codexbar::{cache_payload_is_usable, cache_record_is_usable};
 use showy_quota_zellij_core::coordinator::{self, CliFallback, Effect, Event, Source, State};
 use showy_quota_zellij_core::{
     parse_provider_config_payload, parse_usage_payload, parse_usage_payload_indexed,
@@ -584,57 +585,6 @@ fn validated_array(payload: &[u8], max_bytes: usize) -> Result<Vec<serde_json::V
     Ok(values)
 }
 
-fn cache_usage_window_is_usable(window: &serde_json::Value) -> bool {
-    window.is_object()
-        && ["usedPercent", "remainingPercent"]
-            .iter()
-            .all(|field| window[*field].is_null() || window[*field].is_number())
-        && ["resetsAt", "resetDescription"]
-            .iter()
-            .all(|field| window[*field].is_null() || window[*field].is_string())
-        && (window["windowMinutes"].is_null() || window["windowMinutes"].as_i64().is_some())
-}
-
-/// Match the shell cache reader: retain raw malformed siblings for explanations,
-/// but require an empty array or at least one usable provider record.
-fn cache_record_is_usable(record: &serde_json::Value) -> bool {
-    if !record["provider"].as_str().is_some_and(valid_provider_id) {
-        return false;
-    }
-    let status = &record["status"];
-    if !status.is_null()
-        && (!status.is_object()
-            || ["indicator", "url"]
-                .iter()
-                .any(|field| !status[*field].is_null() && !status[*field].is_string()))
-    {
-        return false;
-    }
-    let usage = &record["usage"];
-    if usage.is_null() {
-        return true;
-    }
-    if !usage.is_object()
-        || ["primary", "secondary", "tertiary"]
-            .iter()
-            .any(|field| !usage[*field].is_null() && !cache_usage_window_is_usable(&usage[*field]))
-    {
-        return false;
-    }
-    match usage.get("extraRateWindows") {
-        None => true,
-        Some(serde_json::Value::Array(windows)) => windows.iter().all(|window| {
-            window.is_object()
-                && ["id", "title"]
-                    .iter()
-                    .all(|field| window[*field].is_null() || window[*field].is_string())
-                && (window["usageKnown"].is_null() || window["usageKnown"].is_boolean())
-                && (window["window"].is_null() || cache_usage_window_is_usable(&window["window"]))
-        }),
-        _ => false,
-    }
-}
-
 fn validate_cache(bytes: &[u8], max_bytes: usize) -> Result<ValidatedCache, String> {
     #[derive(serde::Deserialize)]
     struct Envelope<'a> {
@@ -673,7 +623,7 @@ fn validate_cache(bytes: &[u8], max_bytes: usize) -> Result<ValidatedCache, Stri
     }
     let providers: Vec<serde_json::Value> =
         serde_json::from_slice(payload).map_err(|_| "invalid cache provider array".to_string())?;
-    if !providers.is_empty() && !providers.iter().any(cache_record_is_usable) {
+    if !cache_payload_is_usable(&providers) {
         return Err("no usable cache provider record".into());
     }
     let mut provider_meta = BTreeMap::new();

@@ -350,4 +350,25 @@ The diagnose text includes a cached provider-decision section. The diagnose JSON
 
 Consumers should treat `available=false` as "leave the current layout alone"; it means no last-known-good cache exists yet.
 
+### Presentation contract (Tern)
+
+The state JSON also carries `presentation`, an optional schema-1 object for
+clients that draw quota but must not recompute it. The Tern plugin reads only
+this object; it does not parse `config.env` or the raw cache.
+
+| Field | Meaning |
+|---|---|
+| `presentation.now` | Epoch seconds that every relative value below uses. |
+| `presentation.usageFile`, `configFile`, `configLoaded` | Resolved cache and config paths (`configFile` is always a string, also under `SHOWY_QUOTA_NO_CONFIG`) and whether the config loaded. |
+| `presentation.staleAfterSeconds`, `refreshTimeoutSeconds` | The stale limit and the Refresh timeout. |
+| `presentation.goodMinRemaining`, `warnMinRemaining`, `timeWarnMinutes` | The configured thresholds, for legends only. |
+| `presentation.providers[]` | Authoritative inventory: the same ids in the same order as `providerMetrics`. Each entry has `id`, `name`, `tag`, `plan`, `state` (`fresh`, `stale` or `error`; a provider without windows is `error`), `reason`, `updatedAt`, `ageSeconds`, `windows`, `worstWindow` (a slot name), `quotaRank`, `status` and `extras` (`cost`, `credits`, `bankedResets`, `details`). |
+| `presentation.providers[].windows[]` | Every named window, without deduplication: `slot` (`primary`, `secondary`, `tertiary` or `extra:N`), `label`, `usageKnown`, `idle`, `usedPercent`, `remainingPercent`, `severity` (the band), `policy`, `resetsAtEpoch`, `resetDescription`, `windowMinutes`, `minutesUntilReset`, `expired`, `urgent` and `timeLeftFraction`. Unknown usage keeps the percents and `severity` `null`. Pools such as Cursor's Grok Bot are `extra:N` windows of their provider. |
+
+The Tern host half polls the cache and config bytes every 2 seconds without a
+process. It runs `showy-quota-state --no-fetch` when they change or once a
+minute, with one request in flight. On a failed or invalid run it keeps the
+last good document and shows every provider stale; there is no raw-cache
+fallback.
+
 The SketchyBar plugin triggers `showy_quota_provider_change` when that filtered provider set changes, so configs can subscribe without polling if they want immediate layout reconciliation.

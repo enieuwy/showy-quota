@@ -13,6 +13,7 @@ pub mod sketchybar;
 pub mod sketchybar_frame;
 pub mod sketchybar_notch;
 pub mod sketchybar_ring;
+pub mod state;
 pub mod template;
 
 pub use codexbar::{
@@ -21,7 +22,10 @@ pub use codexbar::{
     valid_provider_id, ProviderConfigError, ProviderRecord,
 };
 pub use config::RenderConfig;
-pub use metrics::{emit_provider_metrics, emit_provider_metrics_with_visible, MetricsWithVisible};
+pub use metrics::{
+    emit_provider_metrics, emit_provider_metrics_with_visible, MetricsWithVisible,
+    DEFAULT_PACE_WIDTH,
+};
 pub use palette::Severity;
 pub use pick::{emit_pick, PickOptions};
 pub use prompt::{emit_formatted_prompt_segment, emit_prompt_segment, PromptOptions};

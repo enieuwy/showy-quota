@@ -197,6 +197,17 @@ impl RenderConfig {
         }
     }
 
+    /// Visibility of an extra rate window: a long horizon follows the
+    /// `secondary` slot's setting, anything shorter the `primary` slot's.
+    pub fn extra_window_enabled(&self, minutes: Option<i64>) -> bool {
+        let slot = if minutes.is_some_and(|m| m >= self.dim_window_minutes) {
+            "secondary"
+        } else {
+            "primary"
+        };
+        self.window_enabled(slot, minutes)
+    }
+
     /// Apply visibility before any layout, countdown, marker or severity decision.
     pub(crate) fn filter_windows(&self, records: &mut Vec<crate::codexbar::ProviderRecord>) {
         if self.window_mode == "all"
@@ -229,12 +240,7 @@ impl RenderConfig {
             // the named entry would renumber pools and merge adjacent families.
             for named in &mut usage.extra_rate_windows {
                 let minutes = named.window.as_ref().and_then(|w| w.window_minutes());
-                let slot = if minutes.is_some_and(|m| m >= self.dim_window_minutes) {
-                    "secondary"
-                } else {
-                    "primary"
-                };
-                if !self.window_enabled(slot, minutes) {
+                if !self.extra_window_enabled(minutes) {
                     named.window = None;
                 }
             }

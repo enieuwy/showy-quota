@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
+
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct ProviderRecord {
     pub provider: String,
     #[serde(default)]
@@ -12,6 +15,61 @@ pub struct ProviderRecord {
     // that is not an object with string fields).
     #[serde(default, deserialize_with = "deserialize_status")]
     pub status: Option<ProviderStatus>,
+    /// CodexBar's display names for the positional slots (`{"primary":
+    /// "Total", ...}`). Non-string entries are dropped.
+    #[serde(
+        rename = "rateWindowLabels",
+        default,
+        deserialize_with = "lenient_string_map"
+    )]
+    pub rate_window_labels: BTreeMap<String, String>,
+    /// Prepaid credit balance (Codex `credits`).
+    #[serde(default, deserialize_with = "lenient")]
+    pub credits: Option<ProviderCredits>,
+}
+
+/// Optional presentation blocks never cost a record its quota windows: a
+/// field of the wrong shape reads as absent instead of failing the record.
+fn lenient<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+}
+
+/// [`lenient`] for arrays: a malformed element is dropped, not the array.
+fn lenient_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::Array(items)) => items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+fn lenient_string_map<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        Some(serde_json::Value::Object(map)) => map
+            .into_iter()
+            .filter_map(|(key, value)| match value {
+                serde_json::Value::String(text) => Some((key, text)),
+                _ => None,
+            })
+            .collect(),
+        _ => BTreeMap::new(),
+    })
 }
 
 fn deserialize_status<'de, D>(deserializer: D) -> Result<Option<ProviderStatus>, D::Error>
@@ -32,6 +90,7 @@ where
     let status = ProviderStatus {
         indicator: field("indicator"),
         url: field("url"),
+        description: field("description"),
     };
     if status.indicator.is_none() && status.url.is_none() {
         return Ok(None);
@@ -40,17 +99,20 @@ where
 }
 
 /// Optional CodexBar provider status block (`status.indicator` +
-/// `status.url`). SketchyBar tints provider icons and points click-through
-/// at the status page when an incident is active.
+/// `status.url`, with the page's `status.description`). SketchyBar tints
+/// provider icons and points click-through at the status page when an
+/// incident is active.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProviderStatus {
     #[serde(default)]
     pub indicator: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct Usage {
     #[serde(default)]
     pub primary: Option<UsageWindow>,
@@ -60,6 +122,79 @@ pub struct Usage {
     pub tertiary: Option<UsageWindow>,
     #[serde(rename = "extraRateWindows", default)]
     pub extra_rate_windows: Vec<NamedWindow>,
+    /// Spend against a provider's own money cap (Claude/Cursor extra usage).
+    #[serde(rename = "providerCost", default, deserialize_with = "lenient")]
+    pub provider_cost: Option<ProviderCost>,
+    /// Codex banked rate-limit resets.
+    #[serde(rename = "codexResetCredits", default, deserialize_with = "lenient")]
+    pub codex_reset_credits: Option<ResetCredits>,
+    /// CodexBar's free-form detail sections (`Limit Reset Credits`, ...).
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub details: Vec<DetailSection>,
+    #[serde(rename = "loginMethod", default, deserialize_with = "lenient")]
+    pub login_method: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub identity: Option<UsageIdentity>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProviderCost {
+    #[serde(default, deserialize_with = "lenient")]
+    pub used: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub limit: Option<f64>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub balance: Option<f64>,
+    #[serde(rename = "currencyCode", default, deserialize_with = "lenient")]
+    pub currency_code: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub period: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResetCredits {
+    #[serde(rename = "availableCount", default, deserialize_with = "lenient")]
+    pub available_count: Option<i64>,
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub credits: Vec<ResetCredit>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ResetCredit {
+    #[serde(default, deserialize_with = "lenient")]
+    pub expires_at: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DetailSection {
+    #[serde(default, deserialize_with = "lenient_vec")]
+    pub rows: Vec<DetailRow>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct DetailRow {
+    #[serde(default, deserialize_with = "lenient")]
+    pub label: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub value: Option<String>,
+    #[serde(rename = "secondaryValue", default, deserialize_with = "lenient")]
+    pub secondary_value: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UsageIdentity {
+    #[serde(rename = "loginMethod", default, deserialize_with = "lenient")]
+    pub login_method: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProviderCredits {
+    #[serde(default, deserialize_with = "lenient")]
+    pub remaining: Option<f64>,
+    #[serde(rename = "updatedAt", default, deserialize_with = "lenient")]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -299,7 +434,9 @@ fn provider_meta_entries(value: Option<&serde_json::Value>) -> Vec<ProviderCache
         return Vec::new();
     };
     map.iter()
-        .filter(|(provider, _)| valid_provider_id(provider))
+        // A non-object entry describes nothing: it counts as absent, so the
+        // provider inherits the envelope source like an unlisted one.
+        .filter(|(provider, entry)| valid_provider_id(provider) && entry.is_object())
         .map(|(provider, entry)| ProviderCacheMeta {
             provider: provider.clone(),
             source: cache_source_token(entry.get("source")),
@@ -318,6 +455,65 @@ struct CacheEnvelope {
     source: Option<serde_json::Value>,
     #[serde(rename = "providerMeta", default)]
     provider_meta: Option<serde_json::Value>,
+}
+
+/// The cache validity rule shared by the fetcher and the state surface: a
+/// provider array is usable when it is empty (CodexBar reports no providers)
+/// or has at least one usable record. Malformed siblings may stay beside a
+/// usable record; an array of nothing but malformed records is not a cache.
+pub fn cache_payload_is_usable(records: &[serde_json::Value]) -> bool {
+    records.is_empty() || records.iter().any(cache_record_is_usable)
+}
+
+/// Match the shell cache reader: a valid provider id, a well-shaped optional
+/// status block, and a usage object whose windows have the documented types.
+pub fn cache_record_is_usable(record: &serde_json::Value) -> bool {
+    if !record["provider"].as_str().is_some_and(valid_provider_id) {
+        return false;
+    }
+    let status = &record["status"];
+    if !status.is_null()
+        && (!status.is_object()
+            || ["indicator", "url"]
+                .iter()
+                .any(|field| !status[*field].is_null() && !status[*field].is_string()))
+    {
+        return false;
+    }
+    let usage = &record["usage"];
+    if usage.is_null() {
+        return true;
+    }
+    if !usage.is_object()
+        || ["primary", "secondary", "tertiary"]
+            .iter()
+            .any(|field| !usage[*field].is_null() && !cache_usage_window_is_usable(&usage[*field]))
+    {
+        return false;
+    }
+    match usage.get("extraRateWindows") {
+        None => true,
+        Some(serde_json::Value::Array(windows)) => windows.iter().all(|window| {
+            window.is_object()
+                && ["id", "title"]
+                    .iter()
+                    .all(|field| window[*field].is_null() || window[*field].is_string())
+                && (window["usageKnown"].is_null() || window["usageKnown"].is_boolean())
+                && (window["window"].is_null() || cache_usage_window_is_usable(&window["window"]))
+        }),
+        _ => false,
+    }
+}
+
+fn cache_usage_window_is_usable(window: &serde_json::Value) -> bool {
+    window.is_object()
+        && ["usedPercent", "remainingPercent"]
+            .iter()
+            .all(|field| window[*field].is_null() || window[*field].is_number())
+        && ["resetsAt", "resetDescription"]
+            .iter()
+            .all(|field| window[*field].is_null() || window[*field].is_string())
+        && (window["windowMinutes"].is_null() || window["windowMinutes"].as_i64().is_some())
 }
 
 pub fn payload_has_renderable_provider(records: &[ProviderRecord]) -> bool {
@@ -627,7 +823,7 @@ mod tests {
             provider: "codex".into(),
             error: Some(serde_json::json!({"message": "failed"})),
             usage: None,
-            status: None,
+            ..ProviderRecord::default()
         };
         assert!(is_errored(&errored));
 
@@ -635,7 +831,7 @@ mod tests {
             provider: "bad/id".into(),
             error: Some(serde_json::json!({"message": "failed"})),
             usage: None,
-            status: None,
+            ..ProviderRecord::default()
         };
         assert!(!is_errored(&invalid));
 
@@ -651,9 +847,9 @@ mod tests {
                 }),
                 secondary: None,
                 tertiary: None,
-                extra_rate_windows: Vec::new(),
+                ..Usage::default()
             }),
-            status: None,
+            ..ProviderRecord::default()
         };
         assert!(!is_errored(&renderable));
     }
@@ -850,6 +1046,56 @@ mod tests {
     fn unwrap_cache_transport_ignores_non_object_provider_meta() {
         let bytes = br#"{"providers":[1],"providerMeta":[{"provider":"codex"}]}"#.to_vec();
         assert!(unwrap_cache_transport(bytes).provider_meta.is_empty());
+    }
+
+    #[test]
+    fn unwrap_cache_transport_treats_non_object_meta_entry_as_absent() {
+        // The shell state contract: a non-object entry counts as absent, so
+        // the provider inherits the envelope source rather than `unknown`.
+        let bytes =
+            br#"{"providers":[],"providerMeta":{"codex":"cli","claude":{"source":"serve"}}}"#
+                .to_vec();
+        let meta = unwrap_cache_transport(bytes).provider_meta;
+        assert_eq!(meta.len(), 1);
+        assert_eq!(meta[0].provider, "claude");
+    }
+
+    #[test]
+    fn presentation_blocks_parse_leniently_without_hiding_windows() {
+        let records = parse_usage_payload(
+            br#"[{"provider":"cursor","rateWindowLabels":{"primary":"Total","secondary":7},
+                "credits":{"remaining":"lots"},
+                "status":{"indicator":"minor","description":"Degraded","url":"https://s"},
+                "usage":{"primary":{"usedPercent":10},"providerCost":{"used":120,"limit":100,"currencyCode":"USD","period":5},
+                "codexResetCredits":{"availableCount":2,"credits":[{"expires_at":"2099-01-01T00:00:00Z","status":"available"},7]},
+                "details":[{"rows":[{"label":"Limit Reset Credits","value":"2 available"},"bad"]},3],
+                "loginMethod":{"bad":true},"identity":{"loginMethod":"Pro"}}}]"#,
+        )
+        .expect("payload");
+        let record = &records[0];
+        assert_eq!(record.rate_window_labels.len(), 1);
+        assert_eq!(record.rate_window_labels["primary"], "Total");
+        assert_eq!(record.credits.as_ref().and_then(|c| c.remaining), None);
+        let status = record.status.as_ref().expect("status");
+        assert_eq!(status.description.as_deref(), Some("Degraded"));
+        let usage = record.usage.as_ref().expect("usage");
+        assert!(usage.has_renderable_window());
+        let cost = usage.provider_cost.as_ref().expect("cost");
+        assert_eq!((cost.used, cost.limit), (Some(120.0), Some(100.0)));
+        assert_eq!(cost.period, None);
+        let resets = usage.codex_reset_credits.as_ref().expect("resets");
+        assert_eq!(resets.available_count, Some(2));
+        assert_eq!(resets.credits.len(), 1);
+        assert_eq!(usage.details.len(), 1);
+        assert_eq!(usage.details[0].rows.len(), 1);
+        assert_eq!(usage.login_method, None);
+        assert_eq!(
+            usage
+                .identity
+                .as_ref()
+                .and_then(|i| i.login_method.as_deref()),
+            Some("Pro")
+        );
     }
 
     #[test]

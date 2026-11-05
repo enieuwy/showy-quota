@@ -411,3 +411,156 @@ fn cached_prompt_marks_the_selected_carried_forward_provider_stale() {
         assert_eq!(cli_output(&mut command), expected);
     }
 }
+
+#[test]
+fn state_from_missing_cache_reports_unavailable() {
+    let dir = TestDir::new("state-missing");
+    let output = cli_output(
+        Command::new(renderer_bin(&repo_root()))
+            .env_clear()
+            .env("SHOWY_QUOTA_NOW_EPOCH", "4070908800")
+            .env("SHOWY_QUOTA_USAGE_FILE", dir.0.join("usage.json"))
+            .args(["--emit", "state", "--from-cache"]),
+    );
+    let state: serde_json::Value = serde_json::from_str(&output).expect("state json");
+    assert_eq!(state["schemaVersion"], 1);
+    assert_eq!(state["available"], false);
+    assert_eq!(state["emptyReason"], "unavailable");
+    assert!(state["cacheAgeSeconds"].is_null());
+    assert_eq!(state["providerMetrics"], serde_json::json!([]));
+    assert_eq!(state["presentation"]["providers"], serde_json::json!([]));
+    assert_eq!(
+        state["presentation"]["usageFile"],
+        &*dir.0.join("usage.json").to_string_lossy()
+    );
+}
+
+#[test]
+fn state_from_cache_reads_envelope_freshness_and_presentation() {
+    let dir = TestDir::new("state-cache");
+    let input = dir.0.join("usage.json");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let envelope = serde_json::json!({
+        "schema": "showy-quota/cache@2",
+        "source": "serve",
+        "providers": [
+            {"provider": "codex", "usage": {"primary": {"usedPercent": 90, "windowMinutes": 300}}},
+            {"provider": "claude", "usage": {"primary": {"usedPercent": 10, "windowMinutes": 300}}}
+        ],
+        "providerMeta": {
+            "codex": {"source": "cli", "updatedAt": now - 1000},
+            "claude": {"source": "serve", "updatedAt": now}
+        }
+    });
+    std::fs::write(&input, serde_json::to_vec(&envelope).unwrap()).unwrap();
+    let output = cli_output(
+        Command::new(renderer_bin(&repo_root()))
+            .env_clear()
+            .env("SHOWY_QUOTA_NOW_EPOCH", now.to_string())
+            .env("SHOWY_QUOTA_USAGE_FILE", &input)
+            .env("SHOWY_QUOTA_CONFIG_LOADED", "1")
+            .args(["--emit", "state", "--from-cache"]),
+    );
+    let state: serde_json::Value = serde_json::from_str(&output).expect("state json");
+    assert_eq!(state["available"], true);
+    assert_eq!(state["stale"], false);
+    assert_eq!(state["cache"]["source"], "serve");
+    assert_eq!(state["cache"]["degraded"], true, "a CLI slice is visible");
+    assert_eq!(state["providerFreshness"]["codex"]["stale"], true);
+    assert_eq!(state["providerFreshness"]["claude"]["stale"], false);
+    assert_eq!(state["presentation"]["configLoaded"], true);
+    let providers = state["presentation"]["providers"]
+        .as_array()
+        .expect("providers");
+    let codex = providers
+        .iter()
+        .find(|p| p["id"] == "codex")
+        .expect("codex");
+    let claude = providers
+        .iter()
+        .find(|p| p["id"] == "claude")
+        .expect("claude");
+    assert_eq!(codex["state"], "stale");
+    assert_eq!(codex["source"], "cli");
+    assert_eq!(claude["state"], "fresh");
+    assert_eq!(claude["quotaRank"], 1);
+    assert_eq!(claude["windows"][0]["label"], "5-hour");
+}
+
+#[test]
+fn state_from_cache_applies_the_fetcher_cache_rule() {
+    let dir = TestDir::new("state-validity");
+    let input = dir.0.join("usage.json");
+    for (payload, available, providers) in [
+        (
+            r#"[{"provider":"gemini","usage":3}]"#,
+            false,
+            serde_json::json!([]),
+        ),
+        ("[null]", false, serde_json::json!([])),
+        ("[]", true, serde_json::json!([])),
+        (
+            r#"[null,{"provider":"gemini","usage":3},{"provider":"codex","usage":{"primary":{"usedPercent":40}}}]"#,
+            true,
+            serde_json::json!(["codex"]),
+        ),
+    ] {
+        std::fs::write(&input, payload).unwrap();
+        let output = cli_output(
+            Command::new(renderer_bin(&repo_root()))
+                .env_clear()
+                .env("SHOWY_QUOTA_NOW_EPOCH", "4070908800")
+                .env("SHOWY_QUOTA_USAGE_FILE", &input)
+                .args(["--emit", "state", "--from-cache"]),
+        );
+        let state: serde_json::Value = serde_json::from_str(&output).expect("state json");
+        assert_eq!(state["available"], available, "{payload}");
+        assert_eq!(state["providers"], providers, "{payload}");
+        if !available {
+            assert_eq!(state["emptyReason"], "unavailable", "{payload}");
+        }
+    }
+}
+
+#[test]
+fn state_flags_force_stale_and_degraded_on_a_fresh_cache() {
+    let dir = TestDir::new("state-flags");
+    let input = dir.0.join("usage.json");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let envelope = serde_json::json!({
+        "schema": "showy-quota/cache@2",
+        "source": "serve",
+        "providers": [{"provider": "codex", "usage": {"primary": {"usedPercent": 40}}}],
+        "providerMeta": {"codex": {"source": "serve", "updatedAt": now}}
+    });
+    std::fs::write(&input, serde_json::to_vec(&envelope).unwrap()).unwrap();
+    let run = |flags: &[&str]| -> serde_json::Value {
+        let output = cli_output(
+            Command::new(renderer_bin(&repo_root()))
+                .env_clear()
+                .env("SHOWY_QUOTA_NOW_EPOCH", now.to_string())
+                .env("SHOWY_QUOTA_USAGE_FILE", &input)
+                .args(["--emit", "state", "--from-cache"])
+                .args(flags),
+        );
+        serde_json::from_str(&output).expect("state json")
+    };
+    let plain = run(&[]);
+    assert_eq!(plain["stale"], false);
+    assert_eq!(plain["cache"]["degraded"], false);
+    assert_eq!(plain["presentation"]["providers"][0]["state"], "fresh");
+    assert_eq!(plain["presentation"]["providers"][0]["quotaRank"], 1);
+
+    let forced = run(&["--stale", "--degraded-cli"]);
+    assert_eq!(forced["stale"], true);
+    assert_eq!(forced["cache"]["degraded"], true);
+    assert_eq!(forced["providerFreshness"]["codex"]["stale"], false);
+    assert_eq!(forced["presentation"]["providers"][0]["state"], "stale");
+    assert!(forced["presentation"]["providers"][0]["quotaRank"].is_null());
+}

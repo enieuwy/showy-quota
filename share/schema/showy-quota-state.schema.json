@@ -35,13 +35,38 @@
         "compactProviderThreshold": {"type": "integer", "minimum": 0},
         "compactRecommended": {"type": "boolean"}
       }
-    }
+    },
+    "presentation": {"$ref": "#/$defs/presentation"}
   },
   "$defs": {
+    "policy": {
+      "type": "object",
+      "required": ["good", "warn", "time"],
+      "properties": {
+        "good": {"type": "integer"},
+        "warn": {"type": "integer"},
+        "time": {"type": "integer"}
+      }
+    },
+    "severity": {"enum": ["good", "warn", "bad"]},
+    "timing": {
+      "description": "Reset facts shared by every window shape.",
+      "type": "object",
+      "properties": {
+        "resetsAtEpoch": {"type": ["integer", "null"]},
+        "expired": {"type": "boolean"},
+        "urgent": {"type": "boolean"},
+        "timeLeftFraction": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+      }
+    },
     "window": {
       "type": "object",
       "required": ["usedPercent", "remainingPercent", "resetsAt", "resetDescription", "windowMinutes", "minutesUntilReset"],
+      "allOf": [{"$ref": "#/$defs/timing"}],
       "properties": {
+        "severity": {"$ref": "#/$defs/severity"},
+        "policy": {"$ref": "#/$defs/policy"},
+        "label": {"type": "string"},
         "usedPercent": {"type": "integer"},
         "remainingPercent": {"type": "integer"},
         "resetsAt": {"type": ["string", "null"]},
@@ -53,8 +78,12 @@
     "extraWindow": {
       "type": "object",
       "required": ["title", "usageKnown", "usedPercent", "remainingPercent", "resetsAt", "resetDescription", "windowMinutes", "minutesUntilReset"],
+      "allOf": [{"$ref": "#/$defs/timing"}],
       "properties": {
+        "severity": {"anyOf": [{"$ref": "#/$defs/severity"}, {"type": "null"}]},
+        "policy": {"$ref": "#/$defs/policy"},
         "title": {"type": ["string", "null"]},
+        "label": {"type": "string"},
         "usageKnown": {"type": "boolean"},
         "usedPercent": {"type": ["integer", "null"]},
         "remainingPercent": {"type": ["integer", "null"]},
@@ -62,6 +91,23 @@
         "resetDescription": {"type": ["string", "null"]},
         "windowMinutes": {"type": ["integer", "null"]},
         "minutesUntilReset": {"type": ["integer", "null"]}
+      }
+    },
+    "status": {
+      "type": "object",
+      "required": ["indicator"],
+      "properties": {
+        "indicator": {"type": "string"},
+        "url": {"type": "string"},
+        "description": {"type": "string"}
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["kind", "message"],
+      "properties": {
+        "kind": {"enum": ["auth", "cookies", "network", "unknown"]},
+        "message": {"type": "string"}
       }
     },
     "providerMetric": {
@@ -79,27 +125,8 @@
           }
         },
         "extraRateWindows": {"type": "array", "items": {"$ref": "#/$defs/extraWindow"}},
-        "status": {
-          "type": "object",
-          "required": ["indicator"],
-          "properties": {
-            "indicator": {"type": "string"},
-            "url": {"type": "string"}
-          }
-        },
-        "error": {
-          "anyOf": [
-            {"type": "null"},
-            {
-              "type": "object",
-              "required": ["kind", "message"],
-              "properties": {
-                "kind": {"enum": ["auth", "cookies", "network", "unknown"]},
-                "message": {"type": "string"}
-              }
-            }
-          ]
-        }
+        "status": {"$ref": "#/$defs/status"},
+        "error": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/error"}]}
       }
     },
     "freshness": {
@@ -110,6 +137,126 @@
         "updatedAt": {"type": ["integer", "null"], "minimum": 0},
         "ageSeconds": {"type": ["integer", "null"], "minimum": 0},
         "stale": {"type": "boolean"}
+      }
+    },
+    "presentation": {
+      "description": "Display data for panes. providers holds exactly the providerMetrics rows, in the same order.",
+      "type": "object",
+      "required": ["now", "usageFile", "configFile", "configLoaded", "refreshTimeoutSeconds", "staleAfterSeconds", "refreshSeconds", "cliTimeoutSeconds", "goodMinRemaining", "warnMinRemaining", "timeWarnMinutes", "providers"],
+      "properties": {
+        "now": {"type": "integer"},
+        "usageFile": {"type": "string"},
+        "configFile": {"type": "string"},
+        "configLoaded": {"type": "boolean"},
+        "refreshTimeoutSeconds": {"type": "integer", "minimum": 0},
+        "staleAfterSeconds": {"type": "integer", "minimum": 0},
+        "refreshSeconds": {"type": "integer", "minimum": 0},
+        "cliTimeoutSeconds": {"type": "integer", "minimum": 0},
+        "goodMinRemaining": {"type": "integer"},
+        "warnMinRemaining": {"type": "integer"},
+        "timeWarnMinutes": {"type": "integer"},
+        "providers": {"type": "array", "items": {"$ref": "#/$defs/presentedProvider"}}
+      }
+    },
+    "presentedProvider": {
+      "type": "object",
+      "required": ["id", "name", "tag", "plan", "state", "reason", "error", "source", "updatedAt", "ageSeconds", "stale", "windows", "worstWindow", "quotaRank", "status", "extras"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "tag": {"type": "string"},
+        "plan": {"type": ["string", "null"]},
+        "state": {"enum": ["fresh", "stale", "error"]},
+        "reason": {"type": ["string", "null"]},
+        "error": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/error"}]},
+        "source": {"enum": ["serve", "cli", "unknown"]},
+        "updatedAt": {"type": ["integer", "null"], "minimum": 0},
+        "ageSeconds": {"type": ["integer", "null"], "minimum": 0},
+        "stale": {"type": "boolean"},
+        "windows": {"type": "array", "items": {"$ref": "#/$defs/presentedWindow"}},
+        "worstWindow": {"type": ["string", "null"], "pattern": "^(primary|secondary|tertiary|extra:[1-9][0-9]*)$"},
+        "quotaRank": {"type": ["integer", "null"], "minimum": 1},
+        "status": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/status"}]},
+        "extras": {
+          "type": "object",
+          "required": ["cost", "credits", "bankedResets", "details"],
+          "properties": {
+            "cost": {
+              "anyOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "required": ["period", "used", "limit", "balance", "currencyCode", "overspent"],
+                  "properties": {
+                    "period": {"type": ["string", "null"]},
+                    "used": {"type": ["number", "null"]},
+                    "limit": {"type": ["number", "null"]},
+                    "balance": {"type": ["number", "null"]},
+                    "currencyCode": {"type": ["string", "null"]},
+                    "overspent": {"type": "boolean"}
+                  }
+                }
+              ]
+            },
+            "credits": {
+              "anyOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "required": ["remaining", "updatedAt"],
+                  "properties": {
+                    "remaining": {"type": "number"},
+                    "updatedAt": {"type": ["integer", "null"]}
+                  }
+                }
+              ]
+            },
+            "bankedResets": {
+              "anyOf": [
+                {"type": "null"},
+                {
+                  "type": "object",
+                  "required": ["availableCount", "soonestExpiresAt"],
+                  "properties": {
+                    "availableCount": {"type": "integer"},
+                    "soonestExpiresAt": {"type": ["integer", "null"]}
+                  }
+                }
+              ]
+            },
+            "details": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["label", "value", "secondaryValue"],
+                "properties": {
+                  "label": {"type": "string"},
+                  "value": {"type": "string"},
+                  "secondaryValue": {"type": ["string", "null"]}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "presentedWindow": {
+      "type": "object",
+      "required": ["slot", "label", "usageKnown", "idle", "usedPercent", "remainingPercent", "severity", "policy", "resetsAt", "resetDescription", "windowMinutes", "minutesUntilReset", "resetsAtEpoch", "expired", "urgent", "timeLeftFraction"],
+      "allOf": [{"$ref": "#/$defs/timing"}],
+      "properties": {
+        "slot": {"type": "string", "pattern": "^(primary|secondary|tertiary|extra:[1-9][0-9]*)$"},
+        "label": {"type": "string"},
+        "usageKnown": {"type": "boolean"},
+        "idle": {"type": "boolean"},
+        "usedPercent": {"type": ["integer", "null"]},
+        "remainingPercent": {"type": ["integer", "null"]},
+        "severity": {"anyOf": [{"$ref": "#/$defs/severity"}, {"type": "null"}]},
+        "policy": {"$ref": "#/$defs/policy"},
+        "resetsAt": {"type": ["string", "null"]},
+        "resetDescription": {"type": ["string", "null"]},
+        "windowMinutes": {"type": ["integer", "null"]},
+        "minutesUntilReset": {"type": ["integer", "null"]}
       }
     }
   }

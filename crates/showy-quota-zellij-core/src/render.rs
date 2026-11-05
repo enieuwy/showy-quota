@@ -1209,11 +1209,20 @@ impl EmptyReason {
             EmptyReason::Filtered => "AI filtered",
         }
     }
+
+    /// The `showy-quota-state` `emptyReason` token.
+    pub fn token(self) -> &'static str {
+        match self {
+            EmptyReason::Idle => "idle",
+            EmptyReason::NoProviders => "no-providers",
+            EmptyReason::Filtered => "filtered",
+        }
+    }
 }
 
 /// Classify an empty strip. `candidates` are the records that could have been
 /// drawn (renderable or errored) before the provider filters ran.
-fn empty_reason(total: usize, candidates: usize, config: &RenderConfig) -> EmptyReason {
+pub(crate) fn empty_reason(total: usize, candidates: usize, config: &RenderConfig) -> EmptyReason {
     if total == 0 {
         return EmptyReason::NoProviders;
     }
@@ -2638,11 +2647,12 @@ fn expand_pooled(
                         primary: Some(family.primary),
                         secondary: family.secondary,
                         tertiary: None,
-                        extra_rate_windows: Vec::new(),
+                        ..Usage::default()
                     }),
                     // The pooled chunk is still this provider's slice: carry
                     // the incident so the tint follows the expansion.
                     status: record.status.clone(),
+                    ..ProviderRecord::default()
                 };
                 (sigil, synthetic)
             })
@@ -2754,10 +2764,16 @@ fn primary_label(minutes: Option<i64>, remaining: i32, reset_value: Option<&str>
     if let Some(minutes) = minutes {
         return format_countdown(minutes);
     }
-    if reset_value.is_none() && remaining >= 100 {
+    if window_not_started(reset_value, i64::from(remaining)) {
         return "idle".into();
     }
     "?".into()
+}
+
+/// A measured window that has not started: nothing used and no reset to
+/// count down to. Every surface labels it `idle`.
+pub(crate) fn window_not_started(reset_value: Option<&str>, remaining: i64) -> bool {
+    reset_value.is_none_or(str::is_empty) && remaining >= 100
 }
 
 pub(crate) fn format_countdown(minutes: i64) -> String {

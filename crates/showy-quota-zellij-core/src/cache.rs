@@ -10,6 +10,7 @@ use crate::codexbar::{ProviderCacheMeta, MAX_USAGE_JSON_BYTES};
 pub const MISSING_AGE_SECONDS: i64 = 999_999_999;
 const DEFAULT_REFRESH_SECONDS: i64 = 120;
 const DEFAULT_CLI_TIMEOUT_SECONDS: i64 = 20;
+const DEFAULT_LOCK_WAIT_TENTHS: i64 = 100;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheFreshness {
@@ -279,18 +280,42 @@ pub fn stale_after_seconds(refresh_seconds: i64, cli_timeout_seconds: i64) -> i6
 }
 
 pub fn stale_after_seconds_from_env() -> i64 {
-    let refresh = env::var("SHOWY_QUOTA_REFRESH_SECONDS")
+    stale_after_seconds(refresh_seconds_from_env(), cli_timeout_seconds_from_env())
+}
+
+/// `SHOWY_QUOTA_REFRESH_SECONDS`, the fetcher's refresh interval.
+pub fn refresh_seconds_from_env() -> i64 {
+    env::var("SHOWY_QUOTA_REFRESH_SECONDS")
         .ok()
         .and_then(|value| parse_refresh_seconds(&value))
-        .unwrap_or(DEFAULT_REFRESH_SECONDS);
-    // Same parse as the fetcher's codexbar_cli_timeout_seconds: a non-number
-    // or 0 takes the default, a value past 300 is capped at 300.
-    let cli_timeout = env::var("SHOWY_QUOTA_CODEXBAR_CLI_TIMEOUT_SECONDS")
+        .unwrap_or(DEFAULT_REFRESH_SECONDS)
+}
+
+/// Same parse as the fetcher's codexbar_cli_timeout_seconds: a non-number
+/// or 0 takes the default, a value past 300 is capped at 300.
+pub fn cli_timeout_seconds_from_env() -> i64 {
+    env::var("SHOWY_QUOTA_CODEXBAR_CLI_TIMEOUT_SECONDS")
         .ok()
         .and_then(|value| parse_refresh_seconds(&value))
         .filter(|value| *value > 0)
-        .map_or(DEFAULT_CLI_TIMEOUT_SECONDS, |value| value.min(300));
-    stale_after_seconds(refresh, cli_timeout)
+        .map_or(DEFAULT_CLI_TIMEOUT_SECONDS, |value| value.min(300))
+}
+
+/// Backstop for one `showy-quota refresh`: the fetcher's cache-lock wait
+/// (`SHOWY_QUOTA_LOCK_WAIT_TENTHS`, default 100, capped 36000, as the
+/// fetcher reads it), then up to four CLI runs, plus a minute of slack. A
+/// surface that starts a refresh stops waiting after this many seconds.
+pub fn refresh_timeout_seconds_from_env() -> i64 {
+    let lock_wait_tenths = env::var("SHOWY_QUOTA_LOCK_WAIT_TENTHS")
+        .ok()
+        .and_then(|value| parse_refresh_seconds(&value))
+        .unwrap_or(DEFAULT_LOCK_WAIT_TENTHS)
+        .min(36_000);
+    refresh_timeout_seconds(lock_wait_tenths, cli_timeout_seconds_from_env())
+}
+
+pub fn refresh_timeout_seconds(lock_wait_tenths: i64, cli_timeout_seconds: i64) -> i64 {
+    (lock_wait_tenths + 9) / 10 + cli_timeout_seconds.saturating_mul(4) + 60
 }
 
 pub fn parse_refresh_seconds(raw: &str) -> Option<i64> {

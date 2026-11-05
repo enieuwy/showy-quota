@@ -31,6 +31,7 @@ enum Emit {
     Plan,
     Vertical,
     Metrics,
+    State,
     Prompt,
     Template,
     Pick,
@@ -137,6 +138,7 @@ fn run(cli: &Cli, template: Option<&Template<'_>>) -> Result<(), String> {
         Emit::SketchybarFrame => return run_sketchybar_frame(cli, &config, now_epoch),
         Emit::SketchybarQuery => return run_sketchybar_query(cli),
         Emit::SketchybarLayout => return run_sketchybar_layout(cli, &config),
+        Emit::State => return run_state(cli, &config, now_epoch),
         _ => {}
     }
     let input = match read_input(cli, now_epoch, &config) {
@@ -204,7 +206,8 @@ fn run(cli: &Cli, template: Option<&Template<'_>>) -> Result<(), String> {
 
     if cli.emit == Emit::Metrics {
         let mut rendered =
-            emit_provider_metrics(&input.payload, &config, now_epoch).map_err(render_error)?;
+            emit_provider_metrics(&input.payload, &config, now_epoch, png_bar_width_from_env())
+                .map_err(render_error)?;
         rendered.push('\n');
         return write_output(&rendered);
     }
@@ -330,7 +333,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
             "--emit" => {
                 let value = args.next().ok_or_else(|| {
                     String::from(
-                        "--emit requires render, plan, rows, vertical, metrics, prompt, template, pick, sketchybar-frame, sketchybar-ack, sketchybar-query, or sketchybar-layout",
+                        "--emit requires render, plan, rows, vertical, metrics, state, prompt, template, pick, sketchybar-frame, sketchybar-ack, sketchybar-query, or sketchybar-layout",
                     )
                 })?;
                 emit = match value.as_str() {
@@ -339,6 +342,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
                     "plan" => Emit::Plan,
                     "vertical" => Emit::Vertical,
                     "metrics" => Emit::Metrics,
+                    "state" => Emit::State,
                     "prompt" => Emit::Prompt,
                     "template" => Emit::Template,
                     "pick" => Emit::Pick,
@@ -592,6 +596,27 @@ fn read_cache_snapshot(
         payload: transport.payload,
         freshness,
     })
+}
+
+/// `--emit state`: the `showy-quota-state` document. `--from-cache` reads
+/// the cache through the shared reader and never fetches; an unreadable
+/// cache is an `available: false` document, not an error.
+fn run_state(cli: &Cli, config: &RenderConfig, now_epoch: i64) -> Result<(), String> {
+    use showy_quota_zellij_core::state::{emit_state, StateSettings, StateSource};
+    let source = match &cli.input {
+        Input::Cache => StateSource::from_cache_env(now_epoch),
+        Input::Json(path) => {
+            StateSource::from_transport(unwrap_cache_transport(read_payload(path)?))
+        }
+    };
+    let settings = StateSettings {
+        force_stale: cli.stale,
+        force_degraded_cli: cli.degraded_cli,
+        ..StateSettings::from_env(png_bar_width_from_env())
+    };
+    let mut rendered = emit_state(&source, config, &settings, now_epoch);
+    rendered.push('\n');
+    write_output(&rendered)
 }
 
 fn read_payload(path: &str) -> Result<Vec<u8>, String> {
@@ -1100,7 +1125,7 @@ fn png_bar_width_from_env() -> i64 {
 
 fn print_help() {
     println!(
-        "Usage: showy-quota-render [--emit render|plan|rows|vertical|metrics|prompt|template|pick|sketchybar-frame|sketchybar-ack|sketchybar-query|sketchybar-layout] [--format zellij|tmux|SPEC] [--join SEP] [--json <path|-> | --from-cache] [--provider ID[,ID...]] [--ansi] [--stale] [--degraded-cli]\n\nPlan mode emits resolved modes, collapse reasons, visible windows, pooled families, marker slots, and scoped policies as JSON.\n\nTemplate mode requires --format SPEC and expands once per provider. Prompt accepts --format SPEC for the worst window overall. Fields: {{provider}}, {{sigil}}, {{used}}, {{remaining}}, {{countdown}}, {{class}}, {{window}}, {{stale}}. Escape braces with {{{{ and }}}}.\n\nPick mode accepts --window primary|secondary|tertiary|worst, --min-remaining 0-100, and --pick-format id|json.\n\n--run-bounded SECONDS MAX_BYTES CMD [ARG...] runs CMD in its own session with a hard timeout (exit 124) and an output cap (MAX_BYTES + 1 bytes pass, exit 125), for showy-quota-fetch.\n\nThe sketchybar-* modes serve the SketchyBar plugin: frame accepts --bar PATH|-, --state PATH, --frame PATH, --plan PATH, --force-redeclare, --assume-declared, --icon-maker, and --or-empty; query reads a `--query bar` reply; layout accepts --plan PATH and --layout-providers ID[,ID...] and reads the batched geometry query on stdin. Frame reads acknowledged state from PATH and atomically stages PATH.pending. After a successful SketchyBar send, ack requires --frame PATH and atomically renames PATH.pending to PATH without output. The caller must serialize frame/send/ack operations."
+        "Usage: showy-quota-render [--emit render|plan|rows|vertical|metrics|state|prompt|template|pick|sketchybar-frame|sketchybar-ack|sketchybar-query|sketchybar-layout] [--format zellij|tmux|SPEC] [--join SEP] [--json <path|-> | --from-cache] [--provider ID[,ID...]] [--ansi] [--stale] [--degraded-cli]\n\nPlan mode emits resolved modes, collapse reasons, visible windows, pooled families, marker slots, and scoped policies as JSON.\n\nState mode emits the showy-quota-state JSON document (share/schema/showy-quota-state.schema.json). With --from-cache it reads the cache only, never fetches, and reports available:false when the cache cannot be read.\n\nTemplate mode requires --format SPEC and expands once per provider. Prompt accepts --format SPEC for the worst window overall. Fields: {{provider}}, {{sigil}}, {{used}}, {{remaining}}, {{countdown}}, {{class}}, {{window}}, {{stale}}. Escape braces with {{{{ and }}}}.\n\nPick mode accepts --window primary|secondary|tertiary|worst, --min-remaining 0-100, and --pick-format id|json.\n\n--run-bounded SECONDS MAX_BYTES CMD [ARG...] runs CMD in its own session with a hard timeout (exit 124) and an output cap (MAX_BYTES + 1 bytes pass, exit 125), for showy-quota-fetch.\n\nThe sketchybar-* modes serve the SketchyBar plugin: frame accepts --bar PATH|-, --state PATH, --frame PATH, --plan PATH, --force-redeclare, --assume-declared, --icon-maker, and --or-empty; query reads a `--query bar` reply; layout accepts --plan PATH and --layout-providers ID[,ID...] and reads the batched geometry query on stdin. Frame reads acknowledged state from PATH and atomically stages PATH.pending. After a successful SketchyBar send, ack requires --frame PATH and atomically renames PATH.pending to PATH without output. The caller must serialize frame/send/ack operations."
     );
 }
 
@@ -1135,6 +1160,7 @@ mod tests {
             ]"#,
             &config,
             0,
+            showy_quota_zellij_core::DEFAULT_PACE_WIDTH,
         )
         .expect("metrics");
         assert!(output.contains(r#""provider":"codex""#));

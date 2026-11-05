@@ -10,6 +10,11 @@ pub(crate) fn minutes_until(
     reset_description_offset_minutes: Option<i16>,
 ) -> Option<i64> {
     let epoch = reset_epoch(raw, now_epoch, reset_description_offset_minutes)?;
+    minutes_until_epoch(epoch, now_epoch)
+}
+
+/// Whole minutes from `now_epoch` to a parsed reset; a past reset is 0.
+pub(crate) fn minutes_until_epoch(epoch: i64, now_epoch: i64) -> Option<i64> {
     Some(epoch.checked_sub(now_epoch)?.max(0) / 60)
 }
 

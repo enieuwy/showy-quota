@@ -38,6 +38,35 @@ pub(crate) fn font_icon(provider: &str) -> Option<&'static str> {
         .filter(|font| *font != "-")
 }
 
+/// Human provider name for popups and panes. Ids CodexBar adds later read
+/// capitalised.
+pub(crate) fn display_name(provider: &str) -> String {
+    let known = match provider {
+        "codex" => "Codex",
+        "claude" => "Claude",
+        "antigravity" => "Antigravity",
+        "commandcode" => "Command Code",
+        "copilot" => "Copilot",
+        "cursor" => "Cursor",
+        "gemini" => "Gemini",
+        "grok" => "Grok",
+        "muse" => "Muse",
+        "opencode" => "OpenCode",
+        "opencodego" => "OpenCode Go",
+        "openrouter" => "OpenRouter",
+        _ => return capitalize(provider),
+    };
+    known.to_owned()
+}
+
+pub(crate) fn capitalize(value: &str) -> String {
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
