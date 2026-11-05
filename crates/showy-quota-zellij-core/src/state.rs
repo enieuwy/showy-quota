@@ -23,7 +23,12 @@ use crate::metrics::{
     provider_metrics_presented, provider_presentations, FilteredMetrics, ProviderMetric,
     ProviderPresentation, SliceFreshness,
 };
+use crate::palette::Severity;
+use crate::providers::display_name;
 use crate::render::empty_reason;
+use crate::reset::minutes_until;
+use crate::sketchybar::SketchybarOptions;
+use crate::sketchybar_ring::{apply_stale_ages, friendly_length, ring_units, RingUnit, RingWindow};
 
 /// SketchyBar's default `SHOWY_QUOTA_SKETCHYBAR_COMPACT_PROVIDER_COUNT`.
 const DEFAULT_COMPACT_PROVIDER_THRESHOLD: i64 = 5;
@@ -198,6 +203,226 @@ struct Presentation<'a> {
     #[serde(rename = "timeWarnMinutes")]
     time_warn_minutes: i64,
     providers: &'a [ProviderPresentation],
+    /// SketchyBar's ring strip as data: one unit per ring, in pill order.
+    rings: Vec<PresentedRing>,
+}
+
+/// One ring unit of [`ring_units`]: what a ring tile draws. Every value is
+/// the ring strip's own, so a pane shows the same ring/bars split, pace
+/// marks, pool units, labels and staleness as SketchyBar.
+#[derive(Serialize)]
+struct PresentedRing {
+    /// `provider`, an Antigravity pool (`antigravity.g`) or another
+    /// provider's model pool (`cursor.p0`).
+    unit: String,
+    provider: String,
+    /// The provider's display name.
+    name: String,
+    /// SketchyBar's popup title (`Antigravity · G = Gemini pool`).
+    title: String,
+    /// The pool letter SketchyBar badges on the ring.
+    pool: Option<String>,
+    #[serde(rename = "poolName")]
+    pool_name: Option<String>,
+    /// The longest window. An errored unit's ring is its last-known
+    /// remaining percent, or unknown.
+    ring: PresentedRingWindow,
+    /// Shorter windows (breakdown parts first when as long as the ring),
+    /// shortest first; at most two.
+    bars: Vec<PresentedRingWindow>,
+    /// The strip label, glyphs included.
+    label: String,
+    /// The label without its stale or severity glyph.
+    countdown: String,
+    #[serde(rename = "countdownMinutes")]
+    countdown_minutes: Option<i64>,
+    /// The window the countdown counts to.
+    #[serde(rename = "countdownTitle")]
+    countdown_title: String,
+    /// The countdown is inside the urgent window (SketchyBar's red label).
+    urgent: bool,
+    note: String,
+    stale: bool,
+    /// Only this provider's slice is stale, not the whole cache.
+    #[serde(rename = "staleMark")]
+    stale_mark: bool,
+    #[serde(rename = "staleNote")]
+    stale_note: Option<String>,
+    error: Option<PresentedRingError>,
+    incident: Option<PresentedIncident>,
+    banked: Option<PresentedBanked>,
+}
+
+#[derive(Serialize)]
+struct PresentedRingWindow {
+    title: String,
+    #[serde(rename = "windowMinutes")]
+    window_minutes: Option<i64>,
+    /// `30d`, `5h`, or `?`.
+    length: String,
+    /// `null` when CodexBar does not know the usage.
+    #[serde(rename = "remainingPercent")]
+    remaining_percent: Option<i64>,
+    /// The band of the percent left; `null` when it is unknown.
+    severity: Option<Severity>,
+    /// Fraction of the window's time still to run (the pace mark), `null`
+    /// when the ring strip draws no pace: stale data, breakdown parts,
+    /// unknown usage, blocked windows, or no usable reset.
+    #[serde(rename = "paceFraction")]
+    pace_fraction: Option<f64>,
+    /// The popup's resets-in cell (`2h 40m`, `idle`, `?`).
+    #[serde(rename = "resetText")]
+    reset_text: String,
+    #[serde(rename = "minutesUntilReset")]
+    minutes_until_reset: Option<i64>,
+    /// A part of the ring's own window (Cursor's Cursor / Third Party).
+    breakdown: bool,
+    unknown: bool,
+    /// Unusable because the ring or a longer bar is empty.
+    blocked: bool,
+}
+
+#[derive(Serialize)]
+struct PresentedRingError {
+    /// `auth`, `net`, or the configured error glyph.
+    kind: String,
+    message: String,
+    #[serde(rename = "lastRemaining")]
+    last_remaining: Option<i64>,
+    #[serde(rename = "lastAt")]
+    last_at: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PresentedIncident {
+    indicator: String,
+    description: String,
+    url: String,
+}
+
+#[derive(Serialize)]
+struct PresentedBanked {
+    count: i64,
+    note: String,
+}
+
+fn presented_ring_window(
+    window: &RingWindow,
+    known: bool,
+    now_epoch: i64,
+    tz: Option<i16>,
+) -> PresentedRingWindow {
+    let known = known && !window.unknown;
+    PresentedRingWindow {
+        title: window.title.clone(),
+        window_minutes: window.minutes,
+        length: friendly_length(window.minutes),
+        remaining_percent: known.then_some(window.remaining),
+        severity: known.then(|| window.policy.severity(window.remaining as i32)),
+        pace_fraction: window
+            .expected
+            .map(|expected| expected.clamp(0, 100) as f64 / 100.0),
+        reset_text: window.reset_text.clone(),
+        minutes_until_reset: minutes_until(&window.reset, now_epoch, tz),
+        breakdown: window.breakdown,
+        unknown: window.unknown,
+        blocked: window.blocked,
+    }
+}
+
+fn presented_ring(unit: RingUnit, now_epoch: i64, tz: Option<i16>) -> PresentedRing {
+    // An errored unit's ring is its last-known arc, when the cache kept one.
+    let ring_known = unit
+        .error
+        .as_ref()
+        .is_none_or(|error| error.last_remaining.is_some());
+    PresentedRing {
+        name: display_name(&unit.provider),
+        ring: presented_ring_window(&unit.ring, ring_known, now_epoch, tz),
+        bars: unit
+            .bars
+            .iter()
+            .map(|bar| presented_ring_window(bar, true, now_epoch, tz))
+            .collect(),
+        urgent: unit.error.is_none()
+            && unit
+                .label_minutes
+                .is_some_and(|minutes| minutes < unit.time_warn_minutes),
+        unit: unit.unit,
+        provider: unit.provider,
+        title: unit.title,
+        pool: unit.pool.map(String::from),
+        pool_name: unit.pool_name,
+        label: unit.label,
+        countdown: unit.countdown,
+        countdown_minutes: unit.label_minutes,
+        countdown_title: unit.shortest_title,
+        note: unit.note,
+        stale: unit.stale,
+        stale_mark: unit.stale_mark,
+        stale_note: unit.stale_note,
+        error: unit.error.map(|error| PresentedRingError {
+            kind: error.kind_label,
+            message: error.message,
+            last_remaining: error.last_remaining,
+            last_at: error.last_at,
+        }),
+        incident: unit.incident.map(|incident| PresentedIncident {
+            indicator: incident.indicator,
+            description: incident.description,
+            url: incident.url,
+        }),
+        banked: unit.banked.map(|banked| PresentedBanked {
+            count: banked.count,
+            note: banked.note,
+        }),
+    }
+}
+
+/// The ring strip's units for the same payload, freshness and stale ages
+/// the SketchyBar ring frame uses. An unreadable payload has no rings.
+fn presented_rings(
+    source: &StateSource,
+    config: &RenderConfig,
+    settings: &StateSettings,
+    whole_stale: bool,
+    degraded_cli: bool,
+    provider_freshness: &BTreeMap<String, SliceFreshness>,
+    now_epoch: i64,
+) -> Vec<PresentedRing> {
+    let Some(payload) = source.payload.as_deref() else {
+        return Vec::new();
+    };
+    let stale_providers: Vec<String> = provider_freshness
+        .iter()
+        .filter(|(_, freshness)| freshness.stale)
+        .map(|(provider, _)| provider.clone())
+        .collect();
+    let provider_ages: Vec<(String, i64)> = provider_freshness
+        .iter()
+        .filter_map(|(provider, freshness)| Some((provider.clone(), freshness.age_seconds?)))
+        .collect();
+    let options = SketchybarOptions {
+        stale: whole_stale,
+        degraded_cli,
+        bar_width: settings.pace_width,
+        stale_providers: &stale_providers,
+    };
+    let tz = config.reset_description_timezone_offset_minutes;
+    let Ok(mut units) = ring_units(payload, config, now_epoch, options) else {
+        return Vec::new();
+    };
+    apply_stale_ages(
+        &mut units,
+        source.cache_age_seconds,
+        &provider_ages,
+        now_epoch,
+        tz,
+    );
+    units
+        .into_iter()
+        .map(|unit| presented_ring(unit, now_epoch, tz))
+        .collect()
 }
 
 /// The state document as one line of JSON.
@@ -284,6 +509,19 @@ pub fn emit_state(
         None
     };
     let provider_count = providers.len();
+    let rings = if available {
+        presented_rings(
+            source,
+            config,
+            settings,
+            whole_stale,
+            degraded,
+            &provider_freshness,
+            now_epoch,
+        )
+    } else {
+        Vec::new()
+    };
     let threshold = settings.compact_provider_threshold;
     let document = StateDocument {
         schema_version: 1,
@@ -319,6 +557,7 @@ pub fn emit_state(
             warn_min_remaining: config.warn_min_remaining,
             time_warn_minutes: config.time_warn_minutes,
             providers: &presented,
+            rings,
         },
     };
     serde_json::to_string(&document).expect("state document serializes")
@@ -878,5 +1117,252 @@ mod tests {
         assert_eq!(placeholder["usageKnown"], false);
         assert!(placeholder["usedPercent"].is_null());
         assert!(placeholder["remainingPercent"].is_null());
+    }
+
+    fn rings(state: &Value) -> &Vec<Value> {
+        state["presentation"]["rings"].as_array().expect("rings")
+    }
+
+    fn ring<'a>(state: &'a Value, unit: &str) -> &'a Value {
+        rings(state)
+            .iter()
+            .find(|ring| ring["unit"] == unit)
+            .unwrap_or_else(|| panic!("no ring for {unit}"))
+    }
+
+    fn units(state: &Value) -> Vec<String> {
+        rings(state)
+            .iter()
+            .map(|ring| ring["unit"].as_str().expect("unit").to_owned())
+            .collect()
+    }
+
+    /// The ring strip's own units for the same payload and settings.
+    fn strip_units(source: &StateSource, config: &RenderConfig) -> Vec<RingUnit> {
+        ring_units(
+            source.payload.as_deref().expect("payload"),
+            config,
+            NOW,
+            SketchybarOptions {
+                stale: false,
+                degraded_cli: false,
+                bar_width: settings().pace_width,
+                stale_providers: &[],
+            },
+        )
+        .expect("units")
+    }
+
+    #[test]
+    fn cursor_rings_follow_the_ring_strip() {
+        let source = source(json!([{
+            "provider": "cursor",
+            "rateWindowLabels": {"primary": "Total", "secondary": "Cursor", "tertiary": "Third Party"},
+            "usage": {
+                "primary": {"usedPercent": 40, "resetsAt": "2099-01-16T00:00:00Z", "windowMinutes": 43200},
+                "secondary": {"usedPercent": 70, "resetsAt": "2099-01-16T00:00:00Z", "windowMinutes": 43200},
+                "tertiary": {"usedPercent": 5, "resetsAt": "2099-01-16T00:00:00Z", "windowMinutes": 43200},
+                "extraRateWindows": [
+                    {"id": "grok-bot", "title": "Grok Bot",
+                     "window": {"usedPercent": 90, "resetsAt": "2099-01-01T00:20:00Z", "windowMinutes": 300}}
+                ]
+            }
+        }]));
+        let state = state(&source, &config(), &settings());
+        let strip = strip_units(&source, &config());
+        let strip_ids: Vec<String> = strip.iter().map(|unit| unit.unit.clone()).collect();
+        assert_eq!(units(&state), strip_ids, "the strip's units, in pill order");
+        assert_eq!(units(&state), vec!["cursor", "cursor.p0"]);
+
+        // The ring is the longest window; equal-length windows are its
+        // breakdown bars, with no pace mark.
+        let cursor = ring(&state, "cursor");
+        assert_eq!(cursor["provider"], "cursor");
+        assert_eq!(cursor["name"], "Cursor");
+        assert!(cursor["pool"].is_null());
+        assert_eq!(cursor["ring"]["title"], "Total");
+        assert_eq!(cursor["ring"]["remainingPercent"], 60);
+        assert_eq!(cursor["ring"]["severity"], "good");
+        assert_eq!(cursor["ring"]["length"], "30d");
+        assert_eq!(cursor["ring"]["minutesUntilReset"], 15 * 1440);
+        assert_eq!(cursor["ring"]["resetText"], "15d 0h");
+        let pace = cursor["ring"]["paceFraction"].as_f64().expect("pace");
+        assert!((0.45..=0.55).contains(&pace), "half the month left: {pace}");
+        assert_eq!(
+            Some((pace * 100.0).round() as i64),
+            strip[0].ring.expected,
+            "the strip's own pace"
+        );
+        let bars = cursor["bars"].as_array().expect("bars");
+        let titles: Vec<_> = bars.iter().map(|bar| bar["title"].clone()).collect();
+        assert_eq!(titles, vec!["Cursor", "Third Party"]);
+        assert_eq!(bars[0]["remainingPercent"], 30);
+        assert_eq!(bars[0]["severity"], "warn");
+        for bar in bars {
+            assert_eq!(bar["breakdown"], true);
+            assert!(
+                bar["paceFraction"].is_null(),
+                "breakdown parts carry no pace"
+            );
+        }
+        assert_eq!(cursor["countdown"], "2w");
+        assert_eq!(cursor["label"], strip[0].label);
+        assert_eq!(cursor["urgent"], false);
+
+        // Grok Bot is a model pool of Cursor: its own unit, as on the strip.
+        let grok = ring(&state, "cursor.p0");
+        assert_eq!(grok["provider"], "cursor");
+        assert_eq!(grok["pool"], "G");
+        assert_eq!(grok["poolName"], "Grok Bot");
+        assert_eq!(grok["ring"]["remainingPercent"], 10);
+        assert_eq!(grok["ring"]["severity"], "bad");
+        assert_eq!(grok["countdownMinutes"], 20);
+        assert_eq!(grok["countdown"], "20m");
+        assert_eq!(
+            grok["urgent"], true,
+            "20 minutes is inside the urgent window"
+        );
+        assert_eq!(grok["bars"], json!([]));
+        assert_eq!(grok["note"], "20m = time until the ring resets");
+        assert_eq!(
+            cursor["note"], "2w = time until the bar resets",
+            "a unit with bars counts to its shortest bar"
+        );
+    }
+
+    #[test]
+    fn antigravity_rings_are_its_two_pools() {
+        let source = source(
+            serde_json::from_str(include_str!(
+                "../../../test/fixtures/codexbar-antigravity-quad.json"
+            ))
+            .expect("fixture"),
+        );
+        let state = state(&source, &config(), &settings());
+        assert_eq!(units(&state), vec!["antigravity.g", "antigravity.c"]);
+
+        let gemini = ring(&state, "antigravity.g");
+        assert_eq!(gemini["pool"], "G");
+        assert_eq!(gemini["poolName"], "Gemini");
+        assert_eq!(gemini["title"], "Antigravity · G = Gemini pool");
+        assert_eq!(gemini["name"], "Antigravity");
+        // An empty weekly ring blocks the session bar; the countdown is the
+        // weekly refill, marked as on the strip.
+        assert_eq!(gemini["ring"]["title"], "Gemini Weekly");
+        assert_eq!(gemini["ring"]["remainingPercent"], 0);
+        assert_eq!(gemini["ring"]["severity"], "bad");
+        let session = &gemini["bars"][0];
+        assert_eq!(session["title"], "Gemini Session");
+        assert_eq!(session["remainingPercent"], 65);
+        assert_eq!(session["blocked"], true);
+        assert!(
+            session["paceFraction"].is_null(),
+            "a blocked bar has no pace"
+        );
+        assert_eq!(gemini["countdown"], "↻2d");
+        assert_eq!(gemini["countdownTitle"], "Gemini Weekly");
+
+        let other = ring(&state, "antigravity.c");
+        assert_eq!(other["pool"], "C");
+        assert_eq!(other["poolName"], "Claude + GPT");
+        assert_eq!(other["ring"]["remainingPercent"], 18);
+        assert_eq!(other["bars"][0]["remainingPercent"], 90);
+        assert_eq!(other["bars"][0]["blocked"], false);
+        assert!(other["bars"][0]["paceFraction"].is_number());
+    }
+
+    #[test]
+    fn stale_rings_keep_their_band_and_drop_pace() {
+        let payload: Value = serde_json::from_str(include_str!(
+            "../../../test/fixtures/codexbar-antigravity-quad.json"
+        ))
+        .expect("fixture");
+        // The whole cache is old: every unit stale, no per-provider mark.
+        let mut old = source(payload.clone());
+        old.cache_age_seconds = Some(1_500);
+        let whole = state(&old, &config(), &settings());
+        let gemini = ring(&whole, "antigravity.g");
+        assert_eq!(gemini["stale"], true);
+        assert_eq!(gemini["staleMark"], false);
+        assert_eq!(gemini["ring"]["remainingPercent"], 0);
+        assert_eq!(
+            gemini["ring"]["severity"], "bad",
+            "an empty pool reads red even when stale"
+        );
+        assert_eq!(
+            gemini["bars"][0]["blocked"], false,
+            "stale data claims no block"
+        );
+        for unit in rings(&whole) {
+            assert!(unit["ring"]["paceFraction"].is_null(), "stale: no pace");
+            for bar in unit["bars"].as_array().expect("bars") {
+                assert!(bar["paceFraction"].is_null(), "stale: no pace");
+            }
+        }
+        let note = gemini["staleNote"].as_str().expect("stale note");
+        assert!(note.starts_with("Last refresh 25m ago"), "{note}");
+
+        // Only this provider's slice is old: the unit carries the stale mark
+        // in its label, and the countdown stays glyph-free.
+        let mut slice = source(payload);
+        slice.provider_meta = vec![ProviderCacheMeta {
+            provider: String::from("antigravity"),
+            source: String::from("serve"),
+            updated_at: Some(NOW - 1_500),
+        }];
+        let marked = state(&slice, &config(), &settings());
+        let gemini = ring(&marked, "antigravity.g");
+        assert_eq!(gemini["stale"], true);
+        assert_eq!(gemini["staleMark"], true);
+        let label = gemini["label"].as_str().expect("label");
+        let countdown = gemini["countdown"].as_str().expect("countdown");
+        assert_eq!(label, format!("{}{countdown}", config().stale_glyph));
+    }
+
+    #[test]
+    fn idle_ring_and_errored_unit() {
+        let state = state(
+            &source(json!([
+                {"provider": "codex", "usage": {"primary": {"usedPercent": 0, "windowMinutes": 300}}},
+                {"provider": "claude", "error": {"message": "network timeout"},
+                 "usage": {"primary": {"usedPercent": 30, "windowMinutes": 300}}},
+                {"provider": "gemini", "error": {"message": "network timeout"}}
+            ])),
+            &config(),
+            &settings(),
+        );
+        let codex = ring(&state, "codex");
+        assert_eq!(codex["ring"]["remainingPercent"], 100);
+        assert_eq!(codex["ring"]["resetText"], "idle");
+        assert!(codex["ring"]["minutesUntilReset"].is_null());
+        assert!(codex["ring"]["paceFraction"].is_null());
+        assert_eq!(codex["countdown"], "idle");
+        assert!(codex["note"].as_str().expect("note").starts_with("idle = "));
+
+        let claude = ring(&state, "claude");
+        assert_eq!(claude["error"]["kind"], "net");
+        assert_eq!(claude["error"]["lastRemaining"], 70);
+        assert_eq!(claude["ring"]["remainingPercent"], 70, "the last-known arc");
+        assert_eq!(claude["urgent"], false);
+        let gemini = ring(&state, "gemini");
+        assert!(
+            gemini["ring"]["remainingPercent"].is_null(),
+            "no invented 0"
+        );
+        assert!(gemini["ring"]["severity"].is_null());
+    }
+
+    #[test]
+    fn unreadable_cache_has_no_rings() {
+        let source = StateSource {
+            payload: None,
+            source: String::from("unknown"),
+            provider_meta: Vec::new(),
+            cache_age_seconds: None,
+        };
+        assert_eq!(
+            state(&source, &config(), &settings())["presentation"]["rings"],
+            json!([])
+        );
     }
 }

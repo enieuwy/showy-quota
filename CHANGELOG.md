@@ -21,6 +21,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   With an older binary, `pick` reports exit 2 instead of 1 for that case.
 
 ### Added
+- `showy-quota-state` carries `presentation.rings`: SketchyBar's ring strip
+  units as data, from the same `ring_units` (ring and bars with band, pace
+  fraction, length and resets, countdown and urgency, pool letter and name,
+  stale and per-provider stale mark, stale note, error, incident and banked
+  resets). Additive to schema version 1; see `share/schema`.
 - An opt-in Zellij session broker shares fetched data across matching plugin
   instances, with control and emit pipes and JSON plugin diagnostics.
 - `showy-quota-fetch-native` handles native fetching with fixture record/replay.
@@ -127,6 +132,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   included) no longer forks once per config variable.
 
 ### Fixed
+- SketchyBar ring popups explain the countdown of a unit with bars as the
+  bar's (`… = time until the bar resets`) and an empty lone ring as an empty
+  pool; the two cases were swapped.
 - `showy-quota serve stop` exits 1 and names the PID when the managed
   `codexbar serve` will not exit, instead of exiting 0 with no message. The PID
   record is kept for `showy-quota serve status`.

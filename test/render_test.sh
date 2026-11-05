@@ -8047,6 +8047,11 @@ for state_fixture in "${FIXTURE_DIR}"/codexbar-*.json; do
         and (.sketchybar | type == "object" and (.compactRecommended | type == "boolean")
             and (.compactProviderThreshold | type == "number")
             and (.itemPrefix | type == "string") and (.bracket | type == "string"))
+        and ((.presentation.rings // []) | type == "array" and all(.[];
+            (.unit | type == "string") and (.provider | type == "string")
+            and (.ring | type == "object" and has("remainingPercent") and has("severity") and has("paceFraction"))
+            and (.bars | type == "array" and length <= 2)
+            and (.stale | type == "boolean") and (.staleMark | type == "boolean")))
     ' "${state_schema_output}" >/dev/null; then
         schema_checked=$((schema_checked + 1))
     else

@@ -429,6 +429,7 @@ fn state_from_missing_cache_reports_unavailable() {
     assert!(state["cacheAgeSeconds"].is_null());
     assert_eq!(state["providerMetrics"], serde_json::json!([]));
     assert_eq!(state["presentation"]["providers"], serde_json::json!([]));
+    assert_eq!(state["presentation"]["rings"], serde_json::json!([]));
     assert_eq!(
         state["presentation"]["usageFile"],
         &*dir.0.join("usage.json").to_string_lossy()
@@ -488,6 +489,19 @@ fn state_from_cache_reads_envelope_freshness_and_presentation() {
     assert_eq!(claude["state"], "fresh");
     assert_eq!(claude["quotaRank"], 1);
     assert_eq!(claude["windows"][0]["label"], "5-hour");
+    // The ring strip's units come from the same cache read: the stale
+    // slice is stale-marked, the fresh one is not.
+    let rings = state["presentation"]["rings"].as_array().expect("rings");
+    let ring = |unit: &str| {
+        rings
+            .iter()
+            .find(|ring| ring["unit"] == unit)
+            .unwrap_or_else(|| panic!("no ring {unit}"))
+    };
+    assert_eq!(ring("codex")["staleMark"], true);
+    assert_eq!(ring("codex")["ring"]["severity"], "bad");
+    assert_eq!(ring("claude")["stale"], false);
+    assert_eq!(ring("claude")["ring"]["remainingPercent"], 90);
 }
 
 #[test]

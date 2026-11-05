@@ -96,12 +96,19 @@ pub struct RingUnit {
     pub logo_y: i64,
     /// Antigravity pool letter (`G` / `C`).
     pub pool: Option<char>,
+    /// The pool's own name (`Gemini`, `Claude + GPT`, `Grok Bot`) when the
+    /// unit is a model pool rather than the provider's main windows.
+    pub pool_name: Option<String>,
     pub ring: RingWindow,
     /// Shorter windows, shortest first; at most two (three slots exist).
     pub bars: Vec<RingWindow>,
     /// Strip countdown label: the shortest window’s countdown, or, when that
     /// window is blocked, `↻` plus the refill of the window that blocks it.
     pub label: String,
+    /// The label without its stale or severity glyph: the countdown, with
+    /// the refill glyph when it counts to a blocking window's refill; the
+    /// error kind for an errored unit.
+    pub countdown: String,
     /// Countdown minutes behind the label, when the reset parses.
     pub label_minutes: Option<i64>,
     pub time_warn_minutes: i64,
@@ -431,7 +438,7 @@ fn family_unit(
         ring_empty,
         refill.is_some(),
         bars.iter().any(|bar| bar.blocked),
-        bars.is_empty(),
+        !bars.is_empty(),
     );
     let name_width = std::iter::once(ring.title.len())
         .chain(bars.iter().map(|bar| bar.title.len()))
@@ -457,9 +464,11 @@ fn family_unit(
         logo_pad,
         logo_y,
         pool,
+        pool_name: None,
         ring,
         bars,
         label,
+        countdown: format!("{refill_glyph}{countdown_text}"),
         label_minutes,
         time_warn_minutes,
         shortest_title,
@@ -708,7 +717,7 @@ fn pooled_units(
                 }
             })
             .collect();
-        units.push(family_unit(
+        let mut unit = family_unit(
             &format!("{}.p{index}", record.provider),
             title,
             pool,
@@ -717,7 +726,9 @@ fn pooled_units(
             raw,
             config,
             tick,
-        ));
+        );
+        unit.pool_name = Some(title.to_owned());
+        units.push(unit);
     }
     if units.is_empty() {
         units.push(family_unit(
@@ -786,13 +797,19 @@ fn antigravity_units(
         }
     }
     [
-        ("g", 'G', "Antigravity · G = Gemini pool", gemini),
-        ("c", 'C', "Antigravity · C = Claude + GPT pool", other),
+        ("g", 'G', "Antigravity · G = Gemini pool", "Gemini", gemini),
+        (
+            "c",
+            'C',
+            "Antigravity · C = Claude + GPT pool",
+            "Claude + GPT",
+            other,
+        ),
     ]
     .into_iter()
-    .filter(|(_, _, _, windows)| !windows.is_empty())
-    .map(|(suffix, pool, title, windows)| {
-        family_unit(
+    .filter(|(_, _, _, _, windows)| !windows.is_empty())
+    .map(|(suffix, pool, title, pool_name, windows)| {
+        let mut unit = family_unit(
             &format!("{}.{}", record.provider, suffix),
             title,
             Some(pool),
@@ -801,7 +818,9 @@ fn antigravity_units(
             raw,
             config,
             tick,
-        )
+        );
+        unit.pool_name = Some(pool_name.to_owned());
+        unit
     })
     .collect()
 }
@@ -876,6 +895,7 @@ fn error_unit(
         logo_pad,
         logo_y,
         pool: None,
+        pool_name: None,
         ring: RingWindow {
             policy: config.policy(&record.provider, "", None),
             title: String::new(),
@@ -890,6 +910,7 @@ fn error_unit(
         },
         bars: Vec::new(),
         label: kind_label.clone(),
+        countdown: kind_label.clone(),
         label_minutes: None,
         time_warn_minutes: config.policy(&record.provider, "", None).time,
         shortest_title: String::new(),

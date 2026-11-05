@@ -155,7 +155,8 @@
         "goodMinRemaining": {"type": "integer"},
         "warnMinRemaining": {"type": "integer"},
         "timeWarnMinutes": {"type": "integer"},
-        "providers": {"type": "array", "items": {"$ref": "#/$defs/presentedProvider"}}
+        "providers": {"type": "array", "items": {"$ref": "#/$defs/presentedProvider"}},
+        "rings": {"description": "SketchyBar's ring strip as data, in pill order: one unit per provider, or per model pool (antigravity.g, antigravity.c, cursor.p0). Optional for older producers.", "type": "array", "items": {"$ref": "#/$defs/presentedRing"}}
       }
     },
     "presentedProvider": {
@@ -238,6 +239,88 @@
             }
           }
         }
+      }
+    },
+    "presentedRing": {
+      "type": "object",
+      "required": ["unit", "provider", "name", "title", "pool", "poolName", "ring", "bars", "label", "countdown", "countdownMinutes", "countdownTitle", "urgent", "note", "stale", "staleMark", "staleNote", "error", "incident", "banked"],
+      "properties": {
+        "unit": {"type": "string"},
+        "provider": {"type": "string"},
+        "name": {"type": "string"},
+        "title": {"type": "string"},
+        "pool": {"type": ["string", "null"]},
+        "poolName": {"type": ["string", "null"]},
+        "ring": {"$ref": "#/$defs/presentedRingWindow"},
+        "bars": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/presentedRingWindow"}},
+        "label": {"type": "string"},
+        "countdown": {"type": "string"},
+        "countdownMinutes": {"type": ["integer", "null"]},
+        "countdownTitle": {"type": "string"},
+        "urgent": {"type": "boolean"},
+        "note": {"type": "string"},
+        "stale": {"type": "boolean"},
+        "staleMark": {"type": "boolean"},
+        "staleNote": {"type": ["string", "null"]},
+        "error": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["kind", "message", "lastRemaining", "lastAt"],
+              "properties": {
+                "kind": {"type": "string"},
+                "message": {"type": "string"},
+                "lastRemaining": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+                "lastAt": {"type": ["string", "null"]}
+              }
+            }
+          ]
+        },
+        "incident": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["indicator", "description", "url"],
+              "properties": {
+                "indicator": {"type": "string"},
+                "description": {"type": "string"},
+                "url": {"type": "string"}
+              }
+            }
+          ]
+        },
+        "banked": {
+          "anyOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["count", "note"],
+              "properties": {
+                "count": {"type": "integer", "minimum": 1},
+                "note": {"type": "string"}
+              }
+            }
+          ]
+        }
+      }
+    },
+    "presentedRingWindow": {
+      "type": "object",
+      "required": ["title", "windowMinutes", "length", "remainingPercent", "severity", "paceFraction", "resetText", "minutesUntilReset", "breakdown", "unknown", "blocked"],
+      "properties": {
+        "title": {"type": "string"},
+        "windowMinutes": {"type": ["integer", "null"]},
+        "length": {"type": "string"},
+        "remainingPercent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+        "severity": {"anyOf": [{"$ref": "#/$defs/severity"}, {"type": "null"}]},
+        "paceFraction": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+        "resetText": {"type": "string"},
+        "minutesUntilReset": {"type": ["integer", "null"]},
+        "breakdown": {"type": "boolean"},
+        "unknown": {"type": "boolean"},
+        "blocked": {"type": "boolean"}
       }
     },
     "presentedWindow": {
