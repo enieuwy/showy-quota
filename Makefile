@@ -47,7 +47,7 @@ PLUGIN_TARGET_ADD := rustup target add --toolchain stable wasm32-wasip1
 endif
 
 REPO          := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
-BIN_NAMES     := showy-quota-fetch showy-quota-state showy-quota showy-quota-tmux-bar showy-quota-zellij-bar showy-quota-zellij-pipe
+BIN_NAMES     := showy-quota-fetch showy-quota-state showy-quota showy-quota-tmux-bar showy-quota-zellij-bar showy-quota-zellij-pipe showy-quota-waybar showy-quota-polybar
 COPY_BIN_NAMES := $(BIN_NAMES) showy-quota-render showy-quota-fetch-native
 PLUGIN_CRATE  := showy-quota-zellij
 PLUGIN_WASM   := $(REPO)/target/wasm32-wasip1/release/showy-quota-zellij.wasm
@@ -513,6 +513,8 @@ lint: ## Run shellcheck if available.
 			"$(REPO)/bin/showy-quota-tmux-bar" \
 			"$(REPO)/bin/showy-quota-zellij-bar" \
 			"$(REPO)/bin/showy-quota-zellij-pipe" \
+			"$(REPO)/bin/showy-quota-waybar" \
+			"$(REPO)/bin/showy-quota-polybar" \
 			"$(REPO)/showy-quota.tmux" \
 			"$(REPO)/lib/common.sh" \
 			"$(REPO)/lib/providers.sh" \

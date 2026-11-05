@@ -53,6 +53,12 @@ impl Default for RenderConfig {
             vertical_reset_clock: true,
             cap_left: "".into(),
             cap_right: "".into(),
+            waybar_format: "{sigil} {used}%".into(),
+            waybar_separator: "  ".into(),
+            polybar_format: "{sigil} {used}%".into(),
+            polybar_separator: "  ".into(),
+            linux_click: "".into(),
+            linux_open: "xdg-open".into(),
             theme_error: None,
         }
     }
@@ -109,6 +115,12 @@ impl RenderConfig {
         self.vertical_reset_clock = get_bool(&get, "SHOWY_QUOTA_VERTICAL_RESET_CLOCK", self.vertical_reset_clock);
         assign_glyph(&get, "SHOWY_QUOTA_CAP_LEFT", &mut self.cap_left);
         assign_glyph(&get, "SHOWY_QUOTA_CAP_RIGHT", &mut self.cap_right);
+        assign_string(&get, "SHOWY_QUOTA_WAYBAR_FORMAT", &mut self.waybar_format);
+        assign_string(&get, "SHOWY_QUOTA_WAYBAR_SEPARATOR", &mut self.waybar_separator);
+        assign_string(&get, "SHOWY_QUOTA_POLYBAR_FORMAT", &mut self.polybar_format);
+        assign_string(&get, "SHOWY_QUOTA_POLYBAR_SEPARATOR", &mut self.polybar_separator);
+        assign_string(&get, "SHOWY_QUOTA_LINUX_CLICK", &mut self.linux_click);
+        assign_string(&get, "SHOWY_QUOTA_LINUX_OPEN", &mut self.linux_open);
     }
 }
 fn kdl_aliases(name: &str) -> &'static [&'static str] {

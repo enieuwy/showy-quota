@@ -19,15 +19,15 @@ pub(crate) struct ProviderMetric {
     /// Consumers need it to tell "the provider is down" from "you are out of
     /// quota"; both look like a failing request from the outside.
     #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<StatusMetric>,
-    error: Option<ErrorMetric>,
+    pub(crate) status: Option<StatusMetric>,
+    pub(crate) error: Option<ErrorMetric>,
 }
 
 #[derive(Serialize)]
-struct StatusMetric {
-    indicator: String,
+pub(crate) struct StatusMetric {
+    pub(crate) indicator: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
+    pub(crate) url: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -77,9 +77,9 @@ pub(crate) struct ExtraWindowMetric {
 }
 
 #[derive(Serialize)]
-struct ErrorMetric {
+pub(crate) struct ErrorMetric {
     kind: ErrorKind,
-    message: String,
+    pub(crate) message: String,
 }
 
 #[derive(Serialize)]

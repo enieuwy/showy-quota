@@ -115,6 +115,15 @@ bin/showy-quota-fetch     ←  shared cache envelope + flock + last-known-good
      [tmux wiring](#tmux-wiring) into `~/.tmux.conf`.
    - **Zellij:** install `showy-quota-zellij.wasm`, paste the layout fragment.
      See [`docs/zellij.md`](docs/zellij.md) and [`docs/plugin.md`](docs/plugin.md).
+   - **Waybar (Sway, Hyprland, river):** merge
+     `adapters/waybar/module.jsonc` into your Waybar config and append
+     `adapters/waybar/style.css` to your stylesheet. See
+     [Waybar and Polybar wiring](#waybar-and-polybar-wiring) and
+     [`docs/waybar.md`](docs/waybar.md).
+   - **Polybar (i3, bspwm, awesome):** add `adapters/polybar/module.ini` to
+     your Polybar config. See
+     [Waybar and Polybar wiring](#waybar-and-polybar-wiring) and
+     [`docs/polybar.md`](docs/polybar.md).
    - **Agent CLI statusline:** point Claude Code (or any command-backed status
      line) at `adapters/agent-cli/showy-quota-statusline`; see
      [`docs/statusline.md`](docs/statusline.md).
@@ -199,6 +208,41 @@ tmux source ~/.tmux.conf
 
 No `watch(1)` dependency — the popup uses a tiny shell loop so this works on a
 stock macOS install.
+
+### Waybar and Polybar wiring
+
+Waybar and Polybar are the native desktop status bars on Linux, and both are
+driven by thin shell drivers over the same cache and the same renderer as the
+tmux and Zellij strips — no second data path.
+
+```sh
+# Waybar (Sway, Hyprland, river, GNOME with a panel replacement)
+# Merge the module object, then append the stylesheet.
+cat adapters/waybar/module.jsonc   # -> ~/.config/waybar/config.jsonc
+cat adapters/waybar/style.css     >> ~/.config/waybar/style.css
+
+# Polybar (i3, bspwm, awesome, Openbox)
+cat adapters/polybar/module.ini    # -> ~/.config/polybar/config.ini
+```
+
+Replace `REPLACE_ME` in the fragments with your install prefix: both bars
+inherit the PATH of the session that started them, which usually lacks
+`~/.local/bin`.
+
+Waybar reads one JSON object per tick (`{"text","tooltip","percentage",
+"class"}`) and the `class` entries carry the existing `good`/`warn`/`bad`
+band plus `stale` and `degraded` markers, so the bar is themed from your own
+stylesheet rather than from `SHOWY_QUOTA_PALETTE_*`. Polybar reads one line
+with a `%{F#rrggbb}` band per provider, taken from that palette.
+
+Both get the SketchyBar click behaviour: a provider incident opens its status
+page through the same URL guard, and anything else runs
+`SHOWY_QUOTA_LINUX_CLICK` (unset by default). Check either without a panel:
+
+```sh
+showy-quota preview --surface waybar  --fixture test/fixtures/codexbar-low.json
+showy-quota preview --surface polybar --fixture test/fixtures/codexbar-low.json
+```
 
 ### Terminal rendering modes
 
@@ -291,8 +335,8 @@ starship, powerlevel10k, and plain `PS1`).
 
 ## Requirements
 
-- **macOS** for SketchyBar. Zellij/tmux bars also work on Linux when CodexBar
-  can fetch your chosen providers.
+- **macOS** for SketchyBar; **Linux** for Waybar and Polybar. Zellij/tmux bars
+  work on both when CodexBar can fetch your chosen providers.
 - A CodexBar data source:
   - Zellij plugin: `codexbar` on the Zellij server `PATH`; the plugin starts
     `codexbar serve` by default, uses `/health` + `/usage`, and visibly marks
@@ -347,6 +391,8 @@ Config is optional; create it only for values you want to override. The full env
 | `SHOWY_QUOTA_CODEXBAR_SERVE_REFRESH_SECONDS` | /usage re-read cadence when `codexbar serve` is available. default=`SHOWY_QUOTA_REFRESH_SECONDS / 2` |
 | `SHOWY_QUOTA_TIME_WARN_MINUTES` | Urgent countdown threshold. default=`30` |
 | `SHOWY_QUOTA_SKETCHYBAR_CLICK` | Default SketchyBar click action; degraded icons open provider status URLs. default=`open -b com.steipete.codexbar` |
+| `SHOWY_QUOTA_LINUX_CLICK` | Default Waybar/Polybar click action; a provider incident opens its status URL instead. default=unset (nothing runs) |
+| `SHOWY_QUOTA_LINUX_OPEN` | Opener the Waybar/Polybar click uses for a provider status URL. default=`xdg-open` |
 | `SHOWY_QUOTA_VERTICAL_BAR_WIDTH` | Bar width in cells for each `--emit vertical` line. default=`16` |
 | `SHOWY_QUOTA_VERTICAL_SORT` | `--emit vertical` line order: `provider` keeps CodexBar's blocks, `urgency` puts the window closest to running out first (ties keep provider order). default=`provider` |
 | `SHOWY_QUOTA_VERTICAL_RESET_CLOCK` | Append each window's local reset clock to its `--emit vertical` line; `0` trades it back for six columns. default=`1` |

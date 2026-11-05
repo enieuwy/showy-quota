@@ -118,6 +118,12 @@ Generated from `share/config-manifest.json`.
 | SHOWY_QUOTA_VERTICAL_RESET_CLOCK | vertical_reset_clock | boolean | True | native, zellij | Vertical reset clock. |
 | SHOWY_QUOTA_CAP_LEFT | cap_left | glyph |  | native, zellij | Cap left. |
 | SHOWY_QUOTA_CAP_RIGHT | cap_right | glyph |  | native, zellij | Cap right. |
+| SHOWY_QUOTA_WAYBAR_FORMAT | — | string | {sigil} {used}% | native | Waybar text template, expanded once per provider. |
+| SHOWY_QUOTA_WAYBAR_SEPARATOR | — | string |    | native | Separator between providers in the Waybar text. |
+| SHOWY_QUOTA_POLYBAR_FORMAT | — | string | {sigil} {used}% | native | Polybar text template, expanded once per provider. |
+| SHOWY_QUOTA_POLYBAR_SEPARATOR | — | string |    | native | Separator between providers in the Polybar line. |
+| SHOWY_QUOTA_LINUX_CLICK | — | string |  | native | Default click action for the Waybar and Polybar adapters. |
+| SHOWY_QUOTA_LINUX_OPEN | — | string | xdg-open | native | Opener the Waybar and Polybar adapters use for a provider status URL. |
 | SHOWY_QUOTA_RENDER_BIN | — | string |  | shell | Render bin. |
 | SHOWY_QUOTA_FETCH_BIN | — | string |  | shell | Fetch bin. |
 | SHOWY_QUOTA_FIXTURE | — | string |  | shell | Fixture. |

@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# showy-quota — Polybar custom/script driver.
+#
+# Reads cached CodexBar JSON via showy-quota-fetch and delegates rendering to
+# showy-quota-render, exactly like the tmux and Zellij drivers. The difference
+# is the markup: Polybar reads one line per tick, colors each provider with its
+# own `%{F#rrggbb}` band, and carries the left-click action inline as `%{A1}`,
+# so the click can follow the live snapshot without a static `click-left`.
+#
+# Pass `--json <path|->` to render supplied JSON without fetching, stale
+# markers, or degraded-source markers.
+#
+# It never hard-fails: a status-bar module must not break the bar, so every
+# failure path still prints one line and exits 0.
+#
+# See docs/polybar.md.
+
+set -euo pipefail
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+while [[ -L "${SCRIPT_PATH}" ]]; do
+    link=$(readlink "${SCRIPT_PATH}")
+    if [[ "${link}" == /* ]]; then
+        SCRIPT_PATH="${link}"
+    else
+        SCRIPT_PATH="$(cd -- "$(dirname -- "${SCRIPT_PATH}")" && pwd -P)/${link}"
+    fi
+done
+SCRIPT_DIR="$(cd -- "$(dirname -- "${SCRIPT_PATH}")" && pwd -P)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
+# shellcheck disable=SC1091
+. "${REPO_ROOT}/lib/common.sh"
+
+FETCH="${SHOWY_QUOTA_FETCH_BIN:-${SCRIPT_DIR}/showy-quota-fetch}"
+FETCH="$(showy_quota_valid_bin "${FETCH}")" || FETCH="${SCRIPT_DIR}/showy-quota-fetch"
+
+json_input="${SHOWY_QUOTA_FIXTURE:-}"
+while (($#)); do
+    case "$1" in
+        --json|--fixture)
+            shift
+            [[ $# -gt 0 ]] || showy_quota_die "--json requires path or -"
+            json_input="$1"
+            ;;
+        -h|--help)
+            printf '%s\n' \
+                'Usage: showy-quota-polybar [--json <path|->]' \
+                '' \
+                'Prints one Polybar custom/script line.'
+            exit 0
+            ;;
+        *) showy_quota_die "unknown argument: $1" ;;
+    esac
+    shift
+done
+
+# Never-break fallback: one plain line, success exit. No `%{F}` tag, so Polybar
+# paints it in the module's own foreground.
+print_unknown() {
+    printf 'AI ?\n'
+}
+
+if ! RENDER_BIN="$(showy_quota_resolve_render_bin "${SCRIPT_DIR}" "${REPO_ROOT}")"; then
+    print_unknown
+    printf 'showy-quota-render not found; run make render-bin\n' >&2
+    exit 0
+fi
+
+showy_quota_export_config
+
+if [[ -n "${json_input}" ]]; then
+    json_source="${json_input}"
+    if [[ "${json_input}" == "-" ]]; then
+        json_input="$(mktemp "${TMPDIR:-/tmp}/showy-quota-json.XXXXXX")"
+        trap 'rm -f -- "${json_input}"' EXIT
+        cat > "${json_input}"
+    fi
+    [[ -f "${json_input}" ]] || showy_quota_die "JSON input is not a regular file: ${json_source}"
+    showy_quota_json_valid "${json_input}" || showy_quota_die "JSON input is not valid quota data: ${json_source}"
+    "${RENDER_BIN}" --emit polybar --json "${json_input}"
+    exit 0
+fi
+
+# Cache first: a usable cache renders at once and refreshes in the
+# background when due. Only a missing or unusable cache waits for a fetch.
+if out=$("${RENDER_BIN}" --emit polybar --from-cache 2>/dev/null); then
+    showy_quota_refresh_in_background_if_due "${FETCH}" "${out}"
+else
+    "${FETCH}" >/dev/null 2>&1 || true
+    if ! out=$("${RENDER_BIN}" --emit polybar --from-cache 2>/dev/null); then
+        print_unknown
+        exit 0
+    fi
+fi
+printf '%s\n' "${out}"

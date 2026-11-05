@@ -95,6 +95,19 @@ pub struct RenderConfig {
     pub mono_markers: Vec<String>,
     pub cap_left: String,
     pub cap_right: String,
+
+    /// Waybar and Polybar text templates plus their provider separators. Both
+    /// bars own one line of a desktop panel, so they share the strip's
+    /// template vocabulary rather than its block-mosaic body.
+    pub waybar_format: String,
+    pub waybar_separator: String,
+    pub polybar_format: String,
+    pub polybar_separator: String,
+    /// Click action for the Linux desktop bars, and the opener they use for a
+    /// provider status page. `open(1)` is macOS-only, so the SketchyBar click
+    /// defaults cannot be shared.
+    pub linux_click: String,
+    pub linux_open: String,
 }
 
 include!("config_generated.rs");

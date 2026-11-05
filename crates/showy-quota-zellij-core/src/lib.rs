@@ -2,6 +2,7 @@ pub mod cache;
 pub mod codexbar;
 pub mod config;
 pub mod coordinator;
+pub mod linux_bar;
 pub mod metrics;
 pub mod palette;
 pub mod pick;
@@ -21,6 +22,7 @@ pub use codexbar::{
     valid_provider_id, ProviderConfigError, ProviderRecord,
 };
 pub use config::RenderConfig;
+pub use linux_bar::{emit_linux_click, emit_polybar, emit_waybar, LinuxBarOptions};
 pub use metrics::{emit_provider_metrics, emit_provider_metrics_with_visible, MetricsWithVisible};
 pub use palette::Severity;
 pub use pick::{emit_pick, PickOptions};

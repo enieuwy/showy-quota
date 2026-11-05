@@ -21,6 +21,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   With an older binary, `pick` reports exit 2 instead of 1 for that case.
 
 ### Added
+- Native Linux status-bar integration. `bin/showy-quota-waybar` emits one
+  Waybar custom-module object (`{"text","tooltip","percentage","class"}`) whose
+  `class` list carries the existing `good`/`warn`/`bad`/`unknown` band plus
+  `stale` and `degraded`, so the module is themed from the user's own
+  stylesheet; `bin/showy-quota-polybar` emits one Polybar `custom/script` line
+  with a `%{F#rrggbb}` band per provider and one inline `%{A1}` left click.
+  Both are thin drivers over the shared `showy-quota-fetch` cache and
+  `showy-quota-render` (`--emit waybar`, `--emit polybar`, `--emit click`), and
+  both keep SketchyBar's click precedence: a provider incident opens its status
+  page through the same URL guard, anything else runs `SHOWY_QUOTA_LINUX_CLICK`
+  through the same command guard. Ships `adapters/waybar/{module.jsonc,style.css}`
+  and `adapters/polybar/module.ini`; `showy-quota preview` gains the `waybar`
+  and `polybar` surfaces. See `docs/waybar.md` and `docs/polybar.md`.
 - An opt-in Zellij session broker shares fetched data across matching plugin
   instances, with control and emit pipes and JSON plugin diagnostics.
 - `showy-quota-fetch-native` handles native fetching with fixture record/replay.

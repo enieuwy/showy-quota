@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use showy_quota_zellij_core::{
     codexbar::{unwrap_cache_transport, MAX_USAGE_JSON_BYTES},
-    emit_formatted_prompt_segment, emit_pick, emit_prompt_segment, emit_provider_metrics,
-    emit_rows, render_tmux, render_vertical, render_zellij,
+    emit_formatted_prompt_segment, emit_linux_click, emit_pick, emit_polybar, emit_prompt_segment,
+    emit_provider_metrics, emit_rows, emit_waybar, render_tmux, render_vertical, render_zellij,
     sketchybar_frame::{
         build_frame, build_ring_frame, parse_bar_items, redeclare_reason, ring_extra_items,
         ring_item_roles, ring_redeclare_reason, row_item_roles, visibility_redeclare_reason,
@@ -14,8 +14,9 @@ use showy_quota_zellij_core::{
     },
     sketchybar_notch::{notch_layout, parse_previous_plan, NotchSettings, PreviousPlan},
     sketchybar_ring::{apply_stale_ages, ring_units},
-    sketchybar_rows, valid_provider_id, Freshness, PickOptions, PromptOptions, RenderConfig,
-    RenderError, RenderOptions, SketchybarOptions, SketchybarRows, Template, TemplateScope,
+    sketchybar_rows, valid_provider_id, Freshness, LinuxBarOptions, PickOptions, PromptOptions,
+    RenderConfig, RenderError, RenderOptions, SketchybarOptions, SketchybarRows, Template,
+    TemplateScope,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,9 @@ enum Emit {
     Prompt,
     Template,
     Pick,
+    Waybar,
+    Polybar,
+    Click,
     SketchybarFrame,
     SketchybarAck,
     SketchybarQuery,
@@ -209,6 +213,38 @@ fn run(cli: &Cli, template: Option<&Template<'_>>) -> Result<(), String> {
         return write_output(&rendered);
     }
 
+    if matches!(cli.emit, Emit::Waybar | Emit::Polybar | Emit::Click) {
+        let linux_options = LinuxBarOptions {
+            stale,
+            degraded_cli,
+            stale_providers: &input.stale_providers,
+        };
+        // The template spec comes from config, not `--format`: a desktop bar
+        // is configured once in config.env, and `--format` already means
+        // `zellij|tmux` for the strip renderers. Click expands no template, so
+        // a rejected bar format cannot also disable the click.
+        let mut rendered = match cli.emit {
+            Emit::Waybar => emit_waybar(
+                &input.payload,
+                &config,
+                now_epoch,
+                linux_options,
+                &Template::parse(&config.waybar_format)?,
+            ),
+            Emit::Polybar => emit_polybar(
+                &input.payload,
+                &config,
+                now_epoch,
+                linux_options,
+                &Template::parse(&config.polybar_format)?,
+            ),
+            _ => emit_linux_click(&input.payload, &config, now_epoch),
+        }
+        .map_err(render_error)?;
+        rendered.push('\n');
+        return write_output(&rendered);
+    }
+
     if cli.emit == Emit::Prompt {
         let prompt_options = PromptOptions {
             provider_filter: &cli.provider_filter,
@@ -330,7 +366,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
             "--emit" => {
                 let value = args.next().ok_or_else(|| {
                     String::from(
-                        "--emit requires render, plan, rows, vertical, metrics, prompt, template, pick, sketchybar-frame, sketchybar-ack, sketchybar-query, or sketchybar-layout",
+                        "--emit requires render, plan, rows, vertical, metrics, prompt, template, pick, waybar, polybar, click, sketchybar-frame, sketchybar-ack, sketchybar-query, or sketchybar-layout",
                     )
                 })?;
                 emit = match value.as_str() {
@@ -342,6 +378,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
                     "prompt" => Emit::Prompt,
                     "template" => Emit::Template,
                     "pick" => Emit::Pick,
+                    "waybar" => Emit::Waybar,
+                    "polybar" => Emit::Polybar,
+                    "click" => Emit::Click,
                     "sketchybar-frame" => Emit::SketchybarFrame,
                     "sketchybar-ack" => Emit::SketchybarAck,
                     "sketchybar-query" => Emit::SketchybarQuery,
@@ -1100,7 +1139,7 @@ fn png_bar_width_from_env() -> i64 {
 
 fn print_help() {
     println!(
-        "Usage: showy-quota-render [--emit render|plan|rows|vertical|metrics|prompt|template|pick|sketchybar-frame|sketchybar-ack|sketchybar-query|sketchybar-layout] [--format zellij|tmux|SPEC] [--join SEP] [--json <path|-> | --from-cache] [--provider ID[,ID...]] [--ansi] [--stale] [--degraded-cli]\n\nPlan mode emits resolved modes, collapse reasons, visible windows, pooled families, marker slots, and scoped policies as JSON.\n\nTemplate mode requires --format SPEC and expands once per provider. Prompt accepts --format SPEC for the worst window overall. Fields: {{provider}}, {{sigil}}, {{used}}, {{remaining}}, {{countdown}}, {{class}}, {{window}}, {{stale}}. Escape braces with {{{{ and }}}}.\n\nPick mode accepts --window primary|secondary|tertiary|worst, --min-remaining 0-100, and --pick-format id|json.\n\n--run-bounded SECONDS MAX_BYTES CMD [ARG...] runs CMD in its own session with a hard timeout (exit 124) and an output cap (MAX_BYTES + 1 bytes pass, exit 125), for showy-quota-fetch.\n\nThe sketchybar-* modes serve the SketchyBar plugin: frame accepts --bar PATH|-, --state PATH, --frame PATH, --plan PATH, --force-redeclare, --assume-declared, --icon-maker, and --or-empty; query reads a `--query bar` reply; layout accepts --plan PATH and --layout-providers ID[,ID...] and reads the batched geometry query on stdin. Frame reads acknowledged state from PATH and atomically stages PATH.pending. After a successful SketchyBar send, ack requires --frame PATH and atomically renames PATH.pending to PATH without output. The caller must serialize frame/send/ack operations."
+        "Usage: showy-quota-render [--emit render|plan|rows|vertical|metrics|prompt|template|pick|waybar|polybar|click|sketchybar-frame|sketchybar-ack|sketchybar-query|sketchybar-layout] [--format zellij|tmux|SPEC] [--join SEP] [--json <path|-> | --from-cache] [--provider ID[,ID...]] [--ansi] [--stale] [--degraded-cli]\n\nPlan mode emits resolved modes, collapse reasons, visible windows, pooled families, marker slots, and scoped policies as JSON.\n\nTemplate mode requires --format SPEC and expands once per provider. Prompt accepts --format SPEC for the worst window overall. Fields: {{provider}}, {{sigil}}, {{used}}, {{remaining}}, {{countdown}}, {{class}}, {{window}}, {{stale}}. Escape braces with {{{{ and }}}}.\n\nPick mode accepts --window primary|secondary|tertiary|worst, --min-remaining 0-100, and --pick-format id|json.\n\nWaybar mode emits one custom-module object ({{text, tooltip, percentage, class}}); polybar mode emits one custom/script line with %{{F#…}} bands and a %{{A1}} left click; click mode prints the resolved left-click command alone. All three take their text template from SHOWY_QUOTA_WAYBAR_FORMAT / SHOWY_QUOTA_POLYBAR_FORMAT, not --format.\n\n--run-bounded SECONDS MAX_BYTES CMD [ARG...] runs CMD in its own session with a hard timeout (exit 124) and an output cap (MAX_BYTES + 1 bytes pass, exit 125), for showy-quota-fetch.\n\nThe sketchybar-* modes serve the SketchyBar plugin: frame accepts --bar PATH|-, --state PATH, --frame PATH, --plan PATH, --force-redeclare, --assume-declared, --icon-maker, and --or-empty; query reads a `--query bar` reply; layout accepts --plan PATH and --layout-providers ID[,ID...] and reads the batched geometry query on stdin. Frame reads acknowledged state from PATH and atomically stages PATH.pending. After a successful SketchyBar send, ack requires --frame PATH and atomically renames PATH.pending to PATH without output. The caller must serialize frame/send/ack operations."
     );
 }
 

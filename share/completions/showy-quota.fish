@@ -33,7 +33,7 @@ complete -c showy-quota -n '__showy_quota_at_root' -l diagnose-zellij
 complete -c showy-quota -n '__showy_quota_mode_is config' -a 'get set unset list'
 complete -c showy-quota -n '__showy_quota_mode_is theme' -a 'list show validate new import-base16 import-iterm'
 complete -c showy-quota -n '__showy_quota_mode_is tmux' -a 'sync doctor'
-complete -c showy-quota -n '__showy_quota_mode_is preview' -l surface -r -a 'zellij tmux sketchybar plan rows vertical'
+complete -c showy-quota -n '__showy_quota_mode_is preview' -l surface -r -a 'zellij tmux sketchybar plan rows vertical waybar polybar'
 complete -c showy-quota -n '__showy_quota_mode_is preview' -l fixture -r -F
 complete -c showy-quota -n '__showy_quota_mode_is preview' -l theme -r -a '(showy-quota --list)'
 for mode in --check-terminal --tmux-doctor tmux

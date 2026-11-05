@@ -1482,12 +1482,16 @@ fn unit_click_action(settings: &FrameSettings, action: &str) -> String {
 }
 
 fn click_script_for_status(settings: &FrameSettings, status: &str, url: &str) -> String {
-    if matches!(status, "minor" | "maintenance" | "major" | "critical")
-        && status_url_is_openable(url)
-    {
+    if status_opens_page(status, url) {
         return format!("open {}", shell_quote(url));
     }
     settings.click.clone()
+}
+
+/// A click opens a provider's status page only during a CodexBar incident and
+/// only for an openable URL. Shared by every surface that binds a click.
+pub(crate) fn status_opens_page(status: &str, url: &str) -> bool {
+    matches!(status, "minor" | "maintenance" | "major" | "critical") && status_url_is_openable(url)
 }
 
 /// Anchored regex for every item of one provider: the id, then exactly one
@@ -1505,7 +1509,7 @@ fn on_off(value: bool) -> &'static str {
     }
 }
 
-fn shell_quote(raw: &str) -> String {
+pub(crate) fn shell_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
 }
 

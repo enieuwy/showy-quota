@@ -40,7 +40,7 @@ _showy_quota_complete() {
             mapfile -t COMPREPLY < <(compgen -W 'sync doctor --socket --dry-run --json' -- "${current}") ;;
         preview)
             if [[ "${previous}" == --surface ]]; then
-                mapfile -t COMPREPLY < <(compgen -W 'zellij tmux sketchybar plan rows vertical' -- "${current}")
+                mapfile -t COMPREPLY < <(compgen -W 'zellij tmux sketchybar plan rows vertical waybar polybar' -- "${current}")
             elif [[ "${previous}" == --fixture ]]; then
                 mapfile -t COMPREPLY < <(compgen -f -- "${current}")
             else

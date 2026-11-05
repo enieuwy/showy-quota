@@ -34,7 +34,7 @@ _showy-quota() {
             options=(sync doctor --socket --dry-run --json) ;;
         preview)
             if [[ "${previous}" == --surface ]]; then
-                options=(zellij tmux sketchybar plan rows vertical)
+                options=(zellij tmux sketchybar plan rows vertical waybar polybar)
             elif [[ "${previous}" == --fixture ]]; then
                 _files
                 return

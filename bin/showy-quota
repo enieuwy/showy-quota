@@ -38,7 +38,7 @@ usage() {
         '  --current         Print the persisted theme name, or (none)' \
         '  --list            Print available theme names, one per line' \
         '  --preview <name>  Print one ANSI preview strip for a theme' \
-        '  preview [NAME] --surface zellij|tmux|sketchybar|plan|rows|vertical --fixture FILE|-  Render without fetching' \
+        '  preview [NAME] --surface zellij|tmux|sketchybar|plan|rows|vertical|waybar|polybar --fixture FILE|-  Render without fetching' \
         '  config get|set|unset|list [KEY] [VALUE]  Inspect or edit typed configuration' \
         '  theme list|show|validate|new|import-base16|import-iterm [args]  Manage JSON themes' \
         '  --check-terminal [--json]  Print glyph samples and conservative fallback guidance' \
@@ -1951,8 +1951,8 @@ cmd_preview() {
     case "${surface}" in
         zellij|tmux) "${render_bin}" --format "${surface}" --json "${fixture}" ;;
         sketchybar) "${render_bin}" --emit sketchybar-frame --json "${fixture}" --force-redeclare ;;
-        plan|rows|vertical) "${render_bin}" --emit "${surface}" --json "${fixture}" ;;
-        *) usage_error 'preview surfaces: zellij, tmux, sketchybar, plan, rows, vertical' ;;
+        plan|rows|vertical|waybar|polybar) "${render_bin}" --emit "${surface}" --json "${fixture}" ;;
+        *) usage_error 'preview surfaces: zellij, tmux, sketchybar, plan, rows, vertical, waybar, polybar' ;;
     esac
 }
 
