@@ -165,6 +165,16 @@ pub(crate) fn provider_metrics_filtered(
 /// ignored so one bad provider cannot discard an otherwise usable snapshot;
 /// only transport-level failures are fatal.
 pub(crate) fn parse_display_payload(payload: &[u8]) -> Result<Vec<ProviderRecord>, RenderError> {
+    Ok(display_array(payload)?
+        .into_iter()
+        .filter_map(|record| serde_json::from_value::<ProviderRecord>(record).ok())
+        .filter(|record| valid_provider_id(&record.provider))
+        .collect())
+}
+
+/// The transport checks of [`parse_display_payload`] (size cap, JSON, array),
+/// for an emitter that also reads fields the typed record does not carry.
+pub(crate) fn display_array(payload: &[u8]) -> Result<Vec<Value>, RenderError> {
     if payload.len() > MAX_USAGE_JSON_BYTES {
         return Err(RenderError::InvalidPayload);
     }
@@ -172,11 +182,7 @@ pub(crate) fn parse_display_payload(payload: &[u8]) -> Result<Vec<ProviderRecord
     let Value::Array(records) = value else {
         return Err(RenderError::InvalidPayload);
     };
-    Ok(records
-        .into_iter()
-        .filter_map(|record| serde_json::from_value::<ProviderRecord>(record).ok())
-        .filter(|record| valid_provider_id(&record.provider))
-        .collect())
+    Ok(records)
 }
 
 fn provider_metric(

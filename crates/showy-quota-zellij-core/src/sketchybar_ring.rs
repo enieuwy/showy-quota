@@ -21,21 +21,22 @@
 //! same reset/window math as the rows’ elapsed markers — only windows with a
 //! usable reset carry one.
 
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 
 use crate::cache::MISSING_AGE_SECONDS;
 use crate::codexbar::{
     extras_are_model_pools, is_errored, is_renderable, valid_provider_id, NamedWindow,
-    ProviderRecord, MAX_USAGE_JSON_BYTES,
+    ProviderRecord,
 };
 use crate::config::RenderConfig;
-use crate::metrics::{error_kind, normalized_status_indicator, sanitize_error_message, ErrorKind};
-use crate::providers::{font_icon, sigil};
+use crate::metrics::{display_array, error_kind, sanitize_error_message, ErrorKind};
 use crate::render::{extra_families, family_label, format_countdown, RenderError};
 use crate::reset::{epoch_clock, minutes_until, reset_clock, reset_epoch};
 use crate::sketchybar::{
-    elapsed_marker_x, marker_percentage_from_x, passes_filters, sort_records, SketchybarOptions,
+    elapsed_marker_x, marker_percentage_from_x, passes_filters, provider_status, sanitize_field,
+    sort_records, SketchybarOptions,
 };
 
 /// One window in a ring unit: the ring itself or one bar.
@@ -100,10 +101,6 @@ pub struct RingUnit {
     pub unit: String,
     pub provider: String,
     pub title: String,
-    pub logo_glyph: String,
-    pub logo_font: String,
-    pub logo_pad: i64,
-    pub logo_y: i64,
     /// Antigravity pool letter (`G` / `C`).
     pub pool: Option<char>,
     pub ring: RingWindow,
@@ -132,6 +129,15 @@ pub struct RingUnit {
     pub error: Option<RingError>,
     pub incident: Option<RingIncident>,
     pub banked: Option<RingBanked>,
+}
+
+impl RingUnit {
+    /// The status indicator the rows carry (`none` without an incident).
+    pub fn status(&self) -> &str {
+        self.incident
+            .as_ref()
+            .map_or("none", |incident| incident.indicator.as_str())
+    }
 }
 
 /// Prefix of a label that counts to the refill of a blocking window.
@@ -185,7 +191,7 @@ pub fn ring_units(
     Ok(units)
 }
 
-/// Same transport filter as `parse_display_payload`, keeping each surviving
+/// [`crate::metrics::display_array`]'s transport, keeping each surviving
 /// record’s raw element for the fields the typed record does not carry
 /// (`rateWindowLabels`, `codexResetCredits`, `status.description`,
 /// `usage.updatedAt`).
@@ -193,28 +199,12 @@ fn parse_ring_payload(
     payload: &[u8],
     config: &RenderConfig,
 ) -> Result<Vec<(ProviderRecord, Value)>, RenderError> {
-    if payload.len() > MAX_USAGE_JSON_BYTES {
-        return Err(RenderError::InvalidPayload);
-    }
-    let value: Value = serde_json::from_slice(payload).map_err(|_| RenderError::InvalidPayload)?;
-    let Value::Array(records) = value else {
-        return Err(RenderError::InvalidPayload);
-    };
-    Ok(records
+    Ok(display_array(payload)?
         .into_iter()
         .filter_map(|raw| {
-            let record = serde_json::from_value::<ProviderRecord>(raw.clone()).ok()?;
-            if !valid_provider_id(&record.provider) {
-                return None;
-            }
-            if config.window_mode == "all" && config.windows == ["primary", "secondary", "tertiary"]
-            {
-                Some((record, raw))
-            } else {
-                let mut records = vec![record];
-                config.filter_windows(&mut records);
-                records.pop().map(|record| (record, raw))
-            }
+            let mut record = ProviderRecord::deserialize(&raw).ok()?;
+            (valid_provider_id(&record.provider) && config.filter_record_windows(&mut record))
+                .then_some((record, raw))
         })
         .collect())
 }
@@ -272,7 +262,7 @@ fn extra_window(extra: &NamedWindow) -> Option<RawWindow> {
     let window = extra.window.as_ref()?;
     Some(RawWindow {
         slot: "",
-        title: sanitize(
+        title: sanitize_field(
             extra
                 .title
                 .as_deref()
@@ -519,24 +509,11 @@ fn family_unit(
         .max()
         .unwrap_or(0)
         .max(6);
-    let (logo_glyph, logo_font, logo_pad, logo_y) = logo_for(&record.provider);
-    // Antigravity pools share the marker with their letter badge, so the
-    // logo sits 1.5 pt left of centre (padding 3 below app_pad) and the
-    // logo-plus-letter pair reads centred.
-    let logo_pad = if pool.is_some() {
-        (logo_pad - 3).max(0)
-    } else {
-        logo_pad
-    };
 
     RingUnit {
         unit: unit.to_owned(),
         provider: record.provider.clone(),
         title: title.to_owned(),
-        logo_glyph,
-        logo_font,
-        logo_pad,
-        logo_y,
         pool,
         ring,
         bars,
@@ -633,7 +610,7 @@ fn assemble(
     };
     RingWindow {
         policy,
-        title: sanitize(&raw.title),
+        title: sanitize_field(&raw.title),
         minutes: raw.minutes,
         remaining,
         expected,
@@ -740,7 +717,7 @@ fn pool_units(
                 .iter()
                 .filter_map(|extra| {
                     let window = extra.window.as_ref()?;
-                    let title = sanitize(extra.title.as_deref().unwrap_or_default());
+                    let title = sanitize_field(extra.title.as_deref().unwrap_or_default());
                     Some(RawWindow {
                         slot: "",
                         // Untitled extras still name their family.
@@ -832,15 +809,10 @@ fn error_unit(
         (Some(remaining), None) => format!("last known {remaining}%"),
         _ => "no quota data · click opens CodexBar".into(),
     };
-    let (logo_glyph, logo_font, logo_pad, logo_y) = logo_for(&record.provider);
     RingUnit {
         unit: record.provider.clone(),
         provider: record.provider.clone(),
         title: display_name(&record.provider),
-        logo_glyph,
-        logo_font,
-        logo_pad,
-        logo_y,
         pool: None,
         ring: RingWindow {
             policy: config.policy(&record.provider, "", None),
@@ -875,21 +847,20 @@ fn error_unit(
     }
 }
 
+/// The rows' status reading (`provider_status`), plus the description the
+/// popup shows; `None` without an active incident.
 fn incident_for(record: &ProviderRecord, raw: &Value) -> Option<RingIncident> {
-    let indicator = normalized_status_indicator(record)?;
+    let (indicator, url) = provider_status(record);
+    if indicator == "none" {
+        return None;
+    }
     let description = raw
         .get("status")
         .and_then(|status| status.get("description"))
         .and_then(|description| description.as_str())
-        .map(sanitize)
+        .map(sanitize_field)
         .filter(|description| !description.is_empty())
         .unwrap_or_else(|| indicator.clone());
-    let url = raw
-        .get("status")
-        .and_then(|status| status.get("url"))
-        .and_then(|url| url.as_str())
-        .map(sanitize)
-        .unwrap_or_default();
     Some(RingIncident {
         indicator,
         description,
@@ -933,7 +904,7 @@ fn detail_banked(usage: &Value) -> Option<RingBanked> {
     let expiry = row
         .get("secondaryValue")
         .and_then(Value::as_str)
-        .map(sanitize)
+        .map(sanitize_field)
         .filter(|expiry| !expiry.is_empty());
     let note = match expiry {
         Some(expiry) => match expiry.strip_prefix("Expires ") {
@@ -1039,50 +1010,19 @@ fn capitalize(value: &str) -> String {
     }
 }
 
-/// Provider logo: the app-font glyph centred in the ring, or the SF Pro
-/// glyphs the demo measured (`∞` high, `⌘` left-nudged), else the sigil.
-fn logo_for(provider: &str) -> (String, String, i64, i64) {
-    match provider {
-        "muse" => ("∞".into(), "SF Pro:Bold:13.0".into(), 0, 1),
-        "commandcode" => ("⌘".into(), "SF Pro:Bold:11.0".into(), 1, 0),
-        _ => match font_icon(provider) {
-            Some(glyph) => (
-                glyph.to_owned(),
-                "sketchybar-app-font:Regular:12.0".into(),
-                app_font_pad(12.0),
-                0,
-            ),
-            None => (
-                sigil(provider).unwrap_or("·").to_owned(),
-                "SF Pro:Bold:12.0".into(),
-                0,
-                0,
-            ),
-        },
-    }
-}
-
-/// Centring nudge for an app-font glyph at `size` points: the ink sits ~0.21
-/// em left of the advance-box centre (plus half of SketchyBar’s `ceil()` of
-/// the 1.411 em advance), and `padding_left` moves it right by half.
-pub(crate) fn app_font_pad(size: f64) -> i64 {
-    let advance = 1.411 * size;
-    (2.0 * (0.206 * size + (advance.ceil() - advance) / 2.0)).round() as i64
-}
-
 fn string_map(value: Option<&Value>) -> HashMap<String, String> {
     value
         .and_then(Value::as_object)
         .map(|map| {
             map.iter()
-                .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), sanitize(text))))
+                .filter_map(|(key, value)| {
+                    value
+                        .as_str()
+                        .map(|text| (key.clone(), sanitize_field(text)))
+                })
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn sanitize(value: &str) -> String {
-    value.chars().filter(|c| !c.is_control()).collect()
 }
 
 #[cfg(test)]
@@ -1211,7 +1151,6 @@ mod tests {
         assert_eq!(units.len(), 2);
         assert_eq!(units[0].unit, "antigravity.g");
         assert_eq!(units[0].pool, Some('G'));
-        assert_eq!(units[0].logo_pad, 2);
         assert_eq!(units[0].ring.remaining, 30);
         assert_eq!(units[0].bars.len(), 1);
         assert_eq!(units[0].bars[0].remaining, 13);
@@ -1496,19 +1435,6 @@ mod tests {
             reset_at(9349)
         );
         assert!(units(&payload)[0].banked.is_none());
-    }
-
-    #[test]
-    fn app_font_logos_centre_on_their_ink() {
-        assert_eq!(app_font_pad(12.0), 5);
-        assert_eq!(app_font_pad(10.0), 5);
-        let payload = format!(
-            r#"[{{"provider":"codex","usage":{{"secondary":{{"usedPercent":30.0,"resetsAt":"{}","windowMinutes":10080}}}}}}]"#,
-            reset_at(9349)
-        );
-        let units = units(&payload);
-        assert_eq!(units[0].logo_glyph, ":codex:");
-        assert_eq!(units[0].logo_pad, 5);
     }
 
     /// Claude after Anthropic dropped the 5h window: the all-models Weekly in

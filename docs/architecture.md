@@ -340,7 +340,7 @@ Go is not used because the Zellij plugin API is Rust-first. TinyGo/community bin
 
 CodexBar's JSON `provider` field is the canonical id and matches the filename of its bundled SVG (`ProviderIcon-<id>.svg`). The SketchyBar plugin uses these one-to-one — no remapping table.
 
-`share/providers.tsv` holds the stable two-letter sigils, default display ranks, and optional SketchyBar app-font icon names. Shell reads it once with bash builtins; Rust embeds it in the core. Add or change a provider's display identity there, not in each renderer. Unknown CodexBar providers retain the first-two-letters sigil fallback. CodexBar still owns discovery, live status, and SVG icons.
+`share/providers.tsv` holds the stable two-letter sigils, default display ranks, and optional SketchyBar app-font icon names. Shell reads the sigils and ranks once with bash builtins; Rust embeds the whole registry in the core and alone decides SketchyBar logos (rows icon and ring centre). Add or change a provider's display identity there, not in each renderer. Unknown CodexBar providers retain the first-two-letters sigil fallback. CodexBar still owns discovery, live status, and SVG icons.
 
 Provider render order is deterministic. `SHOWY_QUOTA_PROVIDERS` / plugin `providers`, when set, is both an allow-list and render order. Otherwise `SHOWY_QUOTA_PROVIDER_ORDER` / plugin `provider_order` ranks providers without filtering them; missing providers are skipped, and unlisted providers render after ranked providers sorted by id. The default rank comes from `share/providers.tsv` and remains `codex,claude,copilot,opencode,gemini`.
 

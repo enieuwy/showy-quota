@@ -452,7 +452,7 @@ fn native_pooled_units_reuse_ring_groups_and_filter_session_caps() {
 #[test]
 fn native_compact_boundary_hides_lanes_but_preserves_the_ring_and_popup() {
     use showy_quota_zellij_core::sketchybar_frame::{
-        build_ring_frame, FrameSettings, RingFrameInputs,
+        build_ring_frame, FrameSettings, IconSource, RingFrameInputs,
     };
     let payload = br#"[{"provider":"codex","usage":{"primary":{"usedPercent":20},"secondary":{"usedPercent":30}}},{"provider":"claude","usage":{"primary":{"usedPercent":40},"secondary":{"usedPercent":50}}}]"#;
     let cfg = RenderConfig::default();
@@ -471,6 +471,10 @@ fn native_compact_boundary_hides_lanes_but_preserves_the_ring_and_popup() {
             stale_age_seconds: None,
             degraded_cli: false,
             previous: None,
+            icons: IconSource {
+                ready: &|_| false,
+                maker: false,
+            },
         })
     };
     let compact = frame(&settings);
@@ -498,6 +502,7 @@ fn native_compact_boundary_hides_lanes_but_preserves_the_ring_and_popup() {
 fn filtered_native_roles_omit_disabled_items_and_updates() {
     use showy_quota_zellij_core::sketchybar_frame::{
         build_frame, row_item_roles, visibility_redeclare_reason, FrameInputs, FrameSettings,
+        IconSource,
     };
     let cfg = config(&[("WINDOWS", "secondary")]);
     let rows = sketchybar_rows(THREE, &cfg, NOW, sketch_options()).unwrap();
@@ -513,8 +518,10 @@ fn filtered_native_roles_omit_disabled_items_and_updates() {
         label_drawing: true,
         hidden: &[],
         previous: None,
-        icon_ready: &|_| false,
-        icon_maker: false,
+        icons: IconSource {
+            ready: &|_| false,
+            maker: false,
+        },
     });
     assert!(!frame
         .args

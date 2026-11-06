@@ -99,6 +99,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `zellij-tile` moved 0.45.0 → 0.45.1. The plugin's `wasm32-wasip1` normal
   dependency graph stays at 160 crates. `cargo audit` produces identical output
   with and without an ignore list, so `.cargo/audit.toml` still waives nothing.
+- The SketchyBar ring logo now comes from the same choice as the rows icon:
+  the `sketchybar-app-font` glyph when
+  `SHOWY_QUOTA_SKETCHYBAR_PROVIDER_ICON_MODE=font` maps one, otherwise the
+  provider's CodexBar SVG rasterized to the rows' PNG. A provider with no
+  glyph (Mistral, Muse, Command Code) used to show its two-letter sigil or a
+  hand-picked `∞`/`⌘` in the ring; it now shows its CodexBar logo. The
+  plugin no longer picks a ring logo of its own at declaration, so its
+  `ring_logo_for_provider` copy and the shell app-font map are gone. Ring and
+  rows also share one icon tint (an `unknown` incident now greys the ring
+  logo and its popup dot, as it did the rows icon), one frame diff, one
+  stale/degraded builder, one redeclare check, one payload parser, and one
+  status reader.
 - SketchyBar popup mode changes retry after a failed declaration. Click and
   global-exit handlers serialize their state changes and daemon sends, so an
   older delayed click cannot reopen a popup after the pointer leaves the bar.

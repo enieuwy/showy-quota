@@ -327,7 +327,7 @@ fn argb(hex: &str) -> String {
 /// characters stripped so payload data cannot break the record framing. The
 /// indicator reads the same normalised token the metrics emitter and the
 /// terminal tint use, so all three surfaces agree on what counts as active.
-fn provider_status(record: &ProviderRecord) -> (String, String) {
+pub(crate) fn provider_status(record: &ProviderRecord) -> (String, String) {
     let indicator =
         crate::metrics::normalized_status_indicator(record).unwrap_or_else(|| "none".into());
     let url = record

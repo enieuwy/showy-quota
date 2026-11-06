@@ -107,8 +107,12 @@ draw as plain bars with no pace knob; Antigravity draws two pool units (G =
 Gemini, C = Claude + GPT); banked resets badge the ring (Codex from
 `usage.codexResetCredits`, Claude and Grok from the `Limit Reset Credits` row
 in `usage.details`, whose expiry text shows verbatim); errors keep
-the last known arc in grey. Switching the body re-declares the items
-cleanly, leaving no items of the other body behind.
+the last known arc in grey. The logo inside the ring is the rows' icon:
+the `sketchybar-app-font` glyph when
+`SHOWY_QUOTA_SKETCHYBAR_PROVIDER_ICON_MODE=font` and the provider has one,
+otherwise the CodexBar SVG rasterized to the same PNG the rows use (or its
+drawn sigil fallback). Switching the body re-declares the items cleanly,
+leaving no items of the other body behind.
 
 ## Extra windows
 

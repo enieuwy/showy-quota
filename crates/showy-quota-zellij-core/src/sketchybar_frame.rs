@@ -219,6 +219,17 @@ impl FrameSettings {
             _ => None,
         }
     }
+
+    /// A provider logo's colour, rows and ring alike. An errored provider
+    /// with no incident indicator has no status tint, but it is still an
+    /// error: the logo must read as a warning, not as healthy.
+    fn icon_color(&self, error: bool, status: &str) -> &str {
+        if error {
+            &self.countdown_warn
+        } else {
+            self.status_color(status).unwrap_or(&self.icon_text)
+        }
+    }
 }
 
 /// An icon the plugin must rasterize before the next frame can show it.
@@ -238,10 +249,16 @@ pub struct FrameInputs<'a> {
     pub hidden: &'a [String],
     /// The last frame file; `None` sends every provider.
     pub previous: Option<&'a str>,
+    pub icons: IconSource<'a>,
+}
+
+/// Where provider logos come from, shared by both bodies.
+#[derive(Clone, Copy)]
+pub struct IconSource<'a> {
     /// Whether a rasterized icon exists at the path.
-    pub icon_ready: &'a dyn Fn(&str) -> bool,
+    pub ready: &'a dyn Fn(&str) -> bool,
     /// Whether the plugin can rasterize missing icons (ImageMagick present).
-    pub icon_maker: bool,
+    pub maker: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,25 +270,53 @@ pub struct Frame {
     pub icon_requests: Vec<IconRequest>,
 }
 
-pub fn build_frame(inputs: &FrameInputs<'_>) -> Frame {
-    let previous = inputs.previous.map(parse_frame_text);
-    let mut args = Vec::new();
-    let mut frame_text = String::new();
-    let mut icon_requests = Vec::new();
+/// One frame under construction: each unit's arguments are hashed and sent
+/// only when the hash differs from the acknowledged frame's.
+struct FrameDiff<'a> {
+    previous: Option<HashMap<&'a str, String>>,
+    frame: Frame,
+}
 
-    let mut push_unit = |key: &str, unit: Vec<String>| {
+impl<'a> FrameDiff<'a> {
+    fn new(previous: Option<&'a str>) -> Self {
+        Self {
+            previous: previous.map(parse_frame_text),
+            frame: Frame {
+                args: Vec::new(),
+                frame_text: String::new(),
+                icon_requests: Vec::new(),
+            },
+        }
+    }
+
+    fn push(&mut self, key: &str, unit: Vec<String>) {
         let hash = format!("{:016x}", fnv1a(&unit));
-        let unchanged = previous
+        let unchanged = self
+            .previous
             .as_ref()
             .is_some_and(|previous| previous.get(key) == Some(&hash));
         if !unchanged {
-            args.extend(unit);
+            self.frame.args.extend(unit);
         }
-        frame_text.push_str(key);
-        frame_text.push(WIRE_SEP);
-        frame_text.push_str(&hash);
-        frame_text.push('\n');
-    };
+        let text = &mut self.frame.frame_text;
+        text.push_str(key);
+        text.push(WIRE_SEP);
+        text.push_str(&hash);
+        text.push('\n');
+    }
+
+    /// Pool units share their provider's icon: ask for each file once.
+    fn request_icon(&mut self, icon: &IconChoice) {
+        if let IconChoice::Missing(Some(request)) = icon {
+            if !self.frame.icon_requests.contains(request) {
+                self.frame.icon_requests.push(request.clone());
+            }
+        }
+    }
+}
+
+pub fn build_frame(inputs: &FrameInputs<'_>) -> Frame {
+    let mut diff = FrameDiff::new(inputs.previous);
 
     for row in &inputs.rows.rows {
         let mut unit = if inputs.hidden.iter().any(|hidden| hidden == &row.provider) {
@@ -281,10 +326,14 @@ pub fn build_frame(inputs: &FrameInputs<'_>) -> Frame {
                 "drawing=off".into(),
             ]
         } else {
-            let icon = resolve_icon(row, inputs);
-            if let IconChoice::Missing(Some(request)) = &icon {
-                icon_requests.push(request.clone());
-            }
+            let icon = resolve_icon(
+                &row.provider,
+                row.error,
+                &row.status,
+                inputs.settings,
+                inputs.icons,
+            );
+            diff.request_icon(&icon);
             row_args(row, inputs.settings, inputs.label_drawing, &icon)
         };
         if inputs.settings.auto_compact
@@ -312,15 +361,20 @@ pub fn build_frame(inputs: &FrameInputs<'_>) -> Frame {
         if inputs.settings.filter_windows {
             unit = retain_role_updates(unit, &row.provider, &row_item_roles(row, inputs.settings));
         }
-        push_unit(&row.provider, unit);
+        diff.push(&row.provider, unit);
     }
-    push_unit(TAIL_KEY, tail_args(inputs.rows, inputs.settings));
-
-    Frame {
-        args,
-        frame_text,
-        icon_requests,
-    }
+    let rows = inputs.rows;
+    let stale = rows.stale.then(|| {
+        (
+            inputs.settings.stale_glyph.clone(),
+            inputs.settings.countdown_warn.clone(),
+        )
+    });
+    diff.push(
+        TAIL_KEY,
+        tail_args(stale, rows.degraded_cli, inputs.settings),
+    );
+    diff.frame
 }
 
 enum IconChoice {
@@ -330,22 +384,30 @@ enum IconChoice {
     Missing(Option<IconRequest>),
 }
 
-fn resolve_icon(row: &SketchybarRow, inputs: &FrameInputs<'_>) -> IconChoice {
-    let settings = inputs.settings;
+/// One provider logo decision for both bodies: the app-font glyph in font
+/// mode when the registry maps one, else the rasterized CodexBar SVG (or the
+/// plugin's drawn sigil fallback), requested while it does not exist yet.
+fn resolve_icon(
+    provider: &str,
+    error: bool,
+    status: &str,
+    settings: &FrameSettings,
+    icons: IconSource<'_>,
+) -> IconChoice {
     if settings.icon_font_mode {
-        if let Some(glyph) = crate::providers::font_icon(&row.provider) {
+        if let Some(glyph) = crate::providers::font_icon(provider) {
             return IconChoice::Font(glyph);
         }
     }
-    let status = icon_status(row);
-    let Some(path) = settings.icon_png_path(&row.provider, status) else {
+    let status = icon_status(error, status);
+    let Some(path) = settings.icon_png_path(provider, status) else {
         return IconChoice::Missing(None);
     };
-    if (inputs.icon_ready)(&path) {
+    if (icons.ready)(&path) {
         return IconChoice::Image(path);
     }
-    IconChoice::Missing(inputs.icon_maker.then(|| IconRequest {
-        provider: row.provider.clone(),
+    IconChoice::Missing(icons.maker.then(|| IconRequest {
+        provider: provider.to_owned(),
         status: status.to_owned(),
         path,
     }))
@@ -354,11 +416,11 @@ fn resolve_icon(row: &SketchybarRow, inputs: &FrameInputs<'_>) -> IconChoice {
 /// The PNG cache keys on the indicator. An errored row with no incident still
 /// needs the warning tint, and `unknown` renders the fallback glyph untinted,
 /// so an error without an indicator gets its own `error` status.
-fn icon_status(row: &SketchybarRow) -> &str {
-    if row.error && row.status == "none" {
+fn icon_status(error: bool, status: &str) -> &str {
+    if error && status == "none" {
         "error"
     } else {
-        &row.status
+        status
     }
 }
 
@@ -389,15 +451,8 @@ fn row_args(
         ],
     );
 
-    // An errored row with no incident indicator has no status tint, but it is
-    // still an error: the icon must read as a warning, not as healthy.
     let icon_click = click_script_for_status(settings, &row.status, &row.status_url);
-    let icon_color = if row.error {
-        Some(settings.countdown_warn.as_str())
-    } else {
-        settings.status_color(&row.status)
-    }
-    .unwrap_or(settings.icon_text.as_str());
+    let icon_color = settings.icon_color(row.error, &row.status);
     let icon_item = format!("showy_quota.{pid}.icon");
     match icon {
         IconChoice::Font(glyph) => set(
@@ -573,31 +628,35 @@ fn lane_offsets(has_s: bool, has_t: bool, has_q: bool) -> [i64; LANE_COUNT] {
     }
 }
 
-fn tail_args(rows: &SketchybarRows, settings: &FrameSettings) -> Vec<String> {
-    let warn = format!("label.color=0xff{}", settings.countdown_warn);
+/// The strip's end marks, both bodies. `stale` carries the stale mark's
+/// label and colour (hex); `None` hides it.
+fn tail_args(
+    stale: Option<(String, String)>,
+    degraded_cli: bool,
+    settings: &FrameSettings,
+) -> Vec<String> {
     let click = format!("click_script={}", settings.click);
     let mut args: Vec<String> = vec!["--set".into(), "showy_quota.stale".into()];
-    if rows.stale {
-        args.extend([
+    match stale {
+        Some((label, color)) => args.extend([
             "drawing=on".into(),
-            format!("label={}", settings.stale_glyph),
-            warn.clone(),
+            format!("label={label}"),
+            format!("label.color=0xff{color}"),
             "icon.drawing=off".into(),
             "background.color=0x00000000".into(),
             "background.height=0".into(),
             "padding_left=4".into(),
             "padding_right=2".into(),
             click.clone(),
-        ]);
-    } else {
-        args.push("drawing=off".into());
+        ]),
+        None => args.push("drawing=off".into()),
     }
     args.extend(["--set".into(), "showy_quota.degraded".into()]);
-    if rows.degraded_cli {
+    if degraded_cli {
         args.extend([
             "drawing=on".into(),
             format!("label={}", settings.degraded_glyph),
-            warn,
+            format!("label.color=0xff{}", settings.countdown_warn),
             "icon.drawing=off".into(),
             "background.color=0x00000000".into(),
             "background.height=0".into(),
@@ -675,6 +734,13 @@ const RING_POP_NOTE_FONT: &str = "SF Pro:Regular:10.0";
 const RING_POP_ALERT_FONT: &str = "SF Pro:Regular:11.0";
 const RING_POP_ALERT_ICON_FONT: &str = "SF Pro:Bold:12.0";
 const RING_POOL_FONT: &str = "SF Pro:Heavy:8.0";
+/// The ring's centre logo: an app-font glyph at this size, or the 64 px
+/// provider PNG the plugin rasterizes, scaled to about the same 13 pt.
+const RING_LOGO_SIZE: f64 = 12.0;
+const RING_LOGO_FONT: &str = "sketchybar-app-font:Regular:12.0";
+const RING_LOGO_SCALE: &str = "0.2";
+/// Room a PNG logo keeps in the popup title, where it has no text width.
+const RING_POP_LOGO_WIDTH: i64 = 14;
 /// Banked-reset disc: dark text on blue, as chosen in the demo.
 const RING_BLUE: &str = "0xff78a9ff";
 const RING_DARK: &str = "0xff161616";
@@ -744,27 +810,12 @@ pub struct RingFrameInputs<'a> {
     pub degraded_cli: bool,
     /// The last frame file; `None` sends every unit.
     pub previous: Option<&'a str>,
+    pub icons: IconSource<'a>,
 }
 
 pub fn build_ring_frame(inputs: &RingFrameInputs<'_>) -> Frame {
-    let previous = inputs.previous.map(parse_frame_text);
-    let mut args = Vec::new();
-    let mut frame_text = String::new();
-    let icon_requests = Vec::new();
-
-    let mut push_unit = |key: &str, unit: Vec<String>| {
-        let hash = format!("{:016x}", fnv1a(&unit));
-        let unchanged = previous
-            .as_ref()
-            .is_some_and(|previous| previous.get(key) == Some(&hash));
-        if !unchanged {
-            args.extend(unit);
-        }
-        frame_text.push_str(key);
-        frame_text.push(WIRE_SEP);
-        frame_text.push_str(&hash);
-        frame_text.push('\n');
-    };
+    let mut diff = FrameDiff::new(inputs.previous);
+    let settings = inputs.settings;
 
     let provider_count = inputs
         .units
@@ -773,9 +824,17 @@ pub fn build_ring_frame(inputs: &RingFrameInputs<'_>) -> Frame {
         .filter(|(index, unit)| *index == 0 || inputs.units[*index - 1].provider != unit.provider)
         .count();
     for unit in inputs.units {
-        let mut args = ring_unit_args(unit, inputs.settings);
-        if inputs.settings.auto_compact
-            && provider_count > inputs.settings.compact_provider_count
+        let icon = resolve_icon(
+            &unit.provider,
+            unit.error.is_some(),
+            unit.status(),
+            settings,
+            inputs.icons,
+        );
+        diff.request_icon(&icon);
+        let mut args = ring_unit_args(unit, settings, &icon);
+        if settings.auto_compact
+            && provider_count > settings.compact_provider_count
             && unit.error.is_none()
         {
             for role in ["bar0", "bar0_pace", "bar1", "bar1_pace", "label"] {
@@ -786,106 +845,116 @@ pub fn build_ring_frame(inputs: &RingFrameInputs<'_>) -> Frame {
                 ]);
             }
         }
-        if inputs.settings.filter_windows {
-            args = retain_role_updates(args, &unit.unit, &ring_item_roles(unit, inputs.settings));
+        if settings.filter_windows {
+            args = retain_role_updates(args, &unit.unit, &ring_item_roles(unit, settings));
         }
-        push_unit(&unit.unit, args);
+        diff.push(&unit.unit, args);
     }
-    push_unit(
-        TAIL_KEY,
-        ring_tail_args(
-            inputs.stale,
-            inputs.stale_age_seconds,
-            inputs.degraded_cli,
-            inputs.settings,
-        ),
-    );
-
-    Frame {
-        args,
-        frame_text,
-        icon_requests,
-    }
-}
-
-/// The strip's end marks. A stale cache is one yellow mark with the data age
-/// (`⚠ 25m`): one signal for one cause, in the colour for "old, may still be
-/// right" rather than the red of an error.
-fn ring_tail_args(
-    stale: bool,
-    stale_age_seconds: Option<i64>,
-    degraded_cli: bool,
-    settings: &FrameSettings,
-) -> Vec<String> {
-    let warn = format!("label.color=0xff{}", settings.countdown_warn);
-    let click = format!("click_script={}", settings.click);
-    let mut args: Vec<String> = vec!["--set".into(), "showy_quota.stale".into()];
-    if stale {
-        let label = match stale_age_seconds {
+    // A stale cache is one yellow mark with the data age (`⚠ 25m`): one
+    // signal for one cause, in the colour for "old, may still be right"
+    // rather than the red of an error.
+    let stale = inputs.stale.then(|| {
+        let label = match inputs.stale_age_seconds {
             Some(age) if (0..MISSING_AGE_SECONDS).contains(&age) => {
                 format!("{} {}", settings.stale_glyph, short_age(age))
             }
             _ => settings.stale_glyph.clone(),
         };
-        args.extend([
-            "drawing=on".into(),
-            format!("label={label}"),
-            format!("label.color={}", settings.ring_primary_warn_argb()),
-            "icon.drawing=off".into(),
-            "background.color=0x00000000".into(),
-            "background.height=0".into(),
-            "padding_left=4".into(),
-            "padding_right=2".into(),
-            click.clone(),
-        ]);
-    } else {
-        args.push("drawing=off".into());
-    }
-    args.extend(["--set".into(), "showy_quota.degraded".into()]);
-    if degraded_cli {
-        args.extend([
-            "drawing=on".into(),
-            format!("label={}", settings.degraded_glyph),
-            warn,
-            "icon.drawing=off".into(),
-            "background.color=0x00000000".into(),
-            "background.height=0".into(),
-            "padding_left=2".into(),
-            "padding_right=4".into(),
-            click,
-        ]);
-    } else {
-        args.push("drawing=off".into());
-    }
-    args
+        (label, settings.primary_warn.clone())
+    });
+    diff.push(TAIL_KEY, tail_args(stale, inputs.degraded_cli, settings));
+    diff.frame
 }
 
-/// Logo colour: red on error, the incident tint on outage, otherwise text.
-/// Stale units keep their tint, as the rows’ icons do.
-fn ring_logo_argb(unit: &RingUnit, settings: &FrameSettings) -> String {
-    if unit.error.is_some() {
-        return settings.ring_warn_argb();
+/// The ring's logo: the rows' icon choice drawn as the ring's centre mark.
+/// A font glyph is the marker text; an image is the marker's background
+/// (SketchyBar draws a background image only with `background.drawing=on`).
+/// Antigravity pools share the marker with their letter badge, so a glyph
+/// sits 1.5 pt left of centre (padding 3 below the centring pad) and the
+/// logo-plus-letter pair reads centred; an image's badge already sits on the
+/// image's top-right corner.
+fn ring_marker_props(icon: &IconChoice, color: &str, pool: bool) -> Vec<String> {
+    let (text, font, pad, image) = match icon {
+        IconChoice::Font(glyph) => {
+            let pad = app_font_pad(RING_LOGO_SIZE);
+            let pad = if pool { (pad - 3).max(0) } else { pad };
+            (*glyph, RING_LOGO_FONT, pad, None)
+        }
+        IconChoice::Image(path) => ("", RING_LOGO_FONT, 0, Some(path)),
+        IconChoice::Missing(_) => ("", RING_LOGO_FONT, 0, None),
+    };
+    let mut props = vec![
+        format!("ring.marker={text}"),
+        "ring.marker.drawing=on".into(),
+        "ring.marker.position=center".into(),
+        format!("ring.marker.font={font}"),
+        format!("ring.marker.color={color}"),
+        format!("ring.marker.padding_left={pad}"),
+        "ring.marker.padding_right=0".into(),
+        "ring.marker.y_offset=0".into(),
+    ];
+    match image {
+        Some(path) => props.extend([
+            "ring.marker.background.drawing=on".into(),
+            "ring.marker.background.color=0x00000000".into(),
+            format!("ring.marker.background.image={path}"),
+            "ring.marker.background.image.drawing=on".into(),
+            format!("ring.marker.background.image.scale={RING_LOGO_SCALE}"),
+        ]),
+        None => props.extend([
+            "ring.marker.background.drawing=off".into(),
+            "ring.marker.background.image.drawing=off".into(),
+        ]),
     }
-    match unit
-        .incident
-        .as_ref()
-        .map(|incident| incident.indicator.as_str())
-    {
-        Some("minor") | Some("maintenance") => format!("0xff{}", settings.primary_warn),
-        Some("major") | Some("critical") => format!("0xff{}", settings.primary_bad),
-        _ => settings.ring_text_argb(),
+    props
+}
+
+/// The popup title's logo: the same icon as the ring, at title size.
+fn pop_title_icon_props(icon: &IconChoice, color: &str) -> Vec<String> {
+    match icon {
+        IconChoice::Font(glyph) => vec![
+            "icon.drawing=on".into(),
+            format!("icon={glyph}"),
+            format!("icon.font={RING_LOGO_FONT}"),
+            format!("icon.color={color}"),
+            "icon.width=dynamic".into(),
+            "icon.background.drawing=off".into(),
+            "icon.background.image.drawing=off".into(),
+        ],
+        IconChoice::Image(path) => vec![
+            "icon.drawing=on".into(),
+            "icon=".into(),
+            format!("icon.width={RING_POP_LOGO_WIDTH}"),
+            "icon.background.drawing=on".into(),
+            "icon.background.color=0x00000000".into(),
+            format!("icon.background.image={path}"),
+            "icon.background.image.drawing=on".into(),
+            format!("icon.background.image.scale={RING_LOGO_SCALE}"),
+        ],
+        IconChoice::Missing(_) => vec!["icon.drawing=off".into()],
     }
+}
+
+/// Centring nudge for an app-font glyph at `size` points: the ink sits ~0.21
+/// em left of the advance-box centre (plus half of SketchyBar’s `ceil()` of
+/// the 1.411 em advance), and `padding_left` moves it right by half.
+fn app_font_pad(size: f64) -> i64 {
+    let advance = 1.411 * size;
+    (2.0 * (0.206 * size + (advance.ceil() - advance) / 2.0)).round() as i64
 }
 
 fn ring_click(unit: &RingUnit, settings: &FrameSettings) -> String {
-    let (status, url) = match unit.incident.as_ref() {
-        Some(incident) => (incident.indicator.as_str(), incident.url.as_str()),
-        None => ("none", ""),
-    };
-    unit_click_action(settings, &click_script_for_status(settings, status, url))
+    let url = unit
+        .incident
+        .as_ref()
+        .map_or("", |incident| incident.url.as_str());
+    unit_click_action(
+        settings,
+        &click_script_for_status(settings, unit.status(), url),
+    )
 }
 
-fn ring_unit_args(unit: &RingUnit, settings: &FrameSettings) -> Vec<String> {
+fn ring_unit_args(unit: &RingUnit, settings: &FrameSettings, icon: &IconChoice) -> Vec<String> {
     let prefix = format!("showy_quota.{}", unit.unit);
     let mut args: Vec<String> = Vec::with_capacity(320);
     let mut set = |item: String, props: Vec<String>| {
@@ -895,7 +964,7 @@ fn ring_unit_args(unit: &RingUnit, settings: &FrameSettings) -> Vec<String> {
     };
     let error = unit.error.is_some();
     let stale = unit.stale;
-    let logo = ring_logo_argb(unit, settings);
+    let logo = format!("0xff{}", settings.icon_color(error, unit.status()));
     let click = ring_click(unit, settings);
 
     let ring_color = if error {
@@ -914,14 +983,9 @@ fn ring_unit_args(unit: &RingUnit, settings: &FrameSettings) -> Vec<String> {
         format!("ring.track_color={ring_track}"),
         format!("ring.line_width={RING_STROKE}"),
         "ring.cap=round".into(),
-        format!("ring.marker={}", unit.logo_glyph),
-        "ring.marker.drawing=on".into(),
-        "ring.marker.position=center".into(),
-        format!("ring.marker.font={}", unit.logo_font),
-        format!("ring.marker.color={logo}"),
-        format!("ring.marker.padding_left={}", unit.logo_pad),
-        "ring.marker.padding_right=0".into(),
-        format!("ring.marker.y_offset={}", unit.logo_y),
+    ];
+    ring_props.extend(ring_marker_props(icon, &logo, unit.pool.is_some()));
+    ring_props.extend([
         "icon.drawing=off".into(),
         "label.drawing=off".into(),
         "background.drawing=off".into(),
@@ -931,7 +995,7 @@ fn ring_unit_args(unit: &RingUnit, settings: &FrameSettings) -> Vec<String> {
         "align=right".into(),
         "y_offset=0".into(),
         format!("click_script={click}"),
-    ];
+    ]);
     match unit.pool {
         Some(pool) => ring_props.extend([
             format!("ring.marker.badge={pool}"),
@@ -1184,7 +1248,13 @@ fn ring_unit_args(unit: &RingUnit, settings: &FrameSettings) -> Vec<String> {
         ],
     );
 
-    ring_popup_args(unit, settings, &prefix, &mut set);
+    ring_popup_args(
+        unit,
+        settings,
+        &prefix,
+        &pop_title_icon_props(icon, &logo),
+        &mut set,
+    );
     args
 }
 
@@ -1194,27 +1264,23 @@ fn ring_popup_args(
     unit: &RingUnit,
     settings: &FrameSettings,
     prefix: &str,
+    title_icon: &[String],
     set: &mut impl FnMut(String, Vec<String>),
 ) {
     let text = settings.ring_text_argb();
     let countdown = settings.ring_countdown_argb();
-    let logo = ring_logo_argb(unit, settings);
-    set(
-        format!("{prefix}.pop_title"),
-        vec![
-            "drawing=on".into(),
-            format!("icon={}", unit.logo_glyph),
-            format!("icon.font={}", unit.logo_font),
-            format!("icon.color={logo}"),
-            "icon.padding_left=0".into(),
-            "icon.padding_right=8".into(),
-            format!("label={}", unit.title),
-            format!("label.font={RING_POP_TITLE_FONT}"),
-            format!("label.color={text}"),
-            "padding_left=10".into(),
-            "padding_right=10".into(),
-        ],
-    );
+    let mut title = vec!["drawing=on".into()];
+    title.extend_from_slice(title_icon);
+    title.extend([
+        "icon.padding_left=0".into(),
+        "icon.padding_right=8".into(),
+        format!("label={}", unit.title),
+        format!("label.font={RING_POP_TITLE_FONT}"),
+        format!("label.color={text}"),
+        "padding_left=10".into(),
+        "padding_right=10".into(),
+    ]);
+    set(format!("{prefix}.pop_title"), title);
 
     let error = unit.error.is_some();
     if error {
@@ -1376,10 +1442,12 @@ fn ring_popup_args(
         ));
     }
     if let Some(incident) = unit.incident.as_ref() {
-        let color = match incident.indicator.as_str() {
-            "minor" | "maintenance" => format!("0xff{}", settings.primary_warn),
-            _ => format!("0xff{}", settings.primary_bad),
-        };
+        let color = format!(
+            "0xff{}",
+            settings
+                .status_color(&incident.indicator)
+                .unwrap_or(&settings.primary_bad)
+        );
         alerts.push(("●".into(), color, incident.description.clone()));
     }
     if let Some(banked) = unit.banked.as_ref() {
@@ -1616,21 +1684,41 @@ pub fn redeclare_reason(
     desired: &[String],
     notch: bool,
 ) -> Option<&'static str> {
+    // A crash between the body stamp and its cleanup can leave ring items
+    // behind; they never belong to the rows body.
+    body_redeclare_reason(
+        force,
+        items,
+        declared,
+        desired,
+        is_ring_body_item,
+        |live, expected| items_present(live, expected, notch),
+    )
+}
+
+/// The redeclare decision both bodies share. `foreign` matches a live item
+/// the body never owns; `complete` checks the still-declared units' items.
+fn body_redeclare_reason(
+    force: bool,
+    items: Option<&[String]>,
+    declared: &[String],
+    desired: &[String],
+    foreign: fn(&str) -> bool,
+    complete: impl Fn(&HashSet<&str>, &[&String]) -> bool,
+) -> Option<&'static str> {
     if force {
         return Some("forced");
     }
     if let Some(items) = items {
         let live: HashSet<&str> = items.iter().map(String::as_str).collect();
-        // A crash between the body stamp and its cleanup can leave ring
-        // items behind; they never belong to the rows body.
-        if live.iter().any(|item| is_ring_body_item(item)) {
+        if live.iter().any(|item| foreign(item)) {
             return Some("body");
         }
         let expected: Vec<&String> = desired
             .iter()
-            .filter(|provider| declared.contains(provider))
+            .filter(|unit| declared.contains(unit))
             .collect();
-        if !items_present(&live, &expected, notch) {
+        if !complete(&live, &expected) {
             return Some("missing");
         }
         if !items_follow_trigger(items) {
@@ -1638,7 +1726,7 @@ pub fn redeclare_reason(
         }
     }
     // SketchyBar lays items out by `--add` order within a position group, so
-    // an incremental add would append a new provider at the end regardless of
+    // an incremental add would append a new unit at the end regardless of
     // where it sorts. Any set or order change redeclares everything.
     (desired != declared).then_some("set")
 }
@@ -1718,37 +1806,26 @@ pub fn ring_redeclare_reason(
     desired: &[String],
     extra: &[String],
 ) -> Option<&'static str> {
-    if force {
-        return Some("forced");
-    }
-    if let Some(items) = items {
-        let live: HashSet<&str> = items.iter().map(String::as_str).collect();
-        if live.iter().any(|item| is_rows_body_item(item)) {
-            return Some("body");
-        }
-        let expected: Vec<&String> = desired
-            .iter()
-            .filter(|unit| declared.contains(unit))
-            .collect();
-        let mut tail: Vec<&str> = vec![
-            "showy_quota.stale",
-            "showy_quota.degraded",
-            "showy_quota_bracket",
-        ];
-        tail.extend(extra.iter().map(String::as_str));
-        // An empty strip declares no edges or bracket: nothing to check.
-        if !expected.is_empty()
-            && !items_present_with_roles(&live, &expected, &RING_UNIT_ROLES, &tail, false)
-        {
-            return Some("missing");
-        }
-        if !items_follow_trigger(items) {
-            return Some("order");
-        }
-    }
-    // Same ordering rule as the rows body: any set or order change redeclares
-    // everything, so the pill keeps `--add` order.
-    (desired != declared).then_some("set")
+    body_redeclare_reason(
+        force,
+        items,
+        declared,
+        desired,
+        is_rows_body_item,
+        |live, expected| {
+            // An empty strip declares no edges or bracket: nothing to check.
+            if expected.is_empty() {
+                return true;
+            }
+            let mut tail: Vec<&str> = vec![
+                "showy_quota.stale",
+                "showy_quota.degraded",
+                "showy_quota_bracket",
+            ];
+            tail.extend(extra.iter().map(String::as_str));
+            items_present_with_roles(live, expected, &RING_UNIT_ROLES, &tail, false)
+        },
+    )
 }
 
 pub fn row_item_roles(row: &SketchybarRow, settings: &FrameSettings) -> Vec<&'static str> {
@@ -2038,10 +2115,19 @@ mod tests {
             label_drawing: true,
             hidden: &[],
             previous,
-            icon_ready: &|_| false,
-            icon_maker: false,
+            icons: NO_ICONS,
         })
     }
+
+    fn never_ready(_: &str) -> bool {
+        false
+    }
+
+    /// No icon on disk and no ImageMagick: glyphs or nothing.
+    const NO_ICONS: IconSource<'static> = IconSource {
+        ready: &never_ready,
+        maker: false,
+    };
 
     /// The property list following `--set <item>` in `args`.
     fn props<'a>(args: &'a [String], item: &str) -> Vec<&'a str> {
@@ -2199,8 +2285,7 @@ mod tests {
             label_drawing: false,
             hidden: &hidden,
             previous: None,
-            icon_ready: &|_| false,
-            icon_maker: false,
+            icons: NO_ICONS,
         });
         assert_eq!(
             props(&frame.args, "/^showy_quota\\.claude\\.[^.]*$/"),
@@ -2268,8 +2353,10 @@ mod tests {
                 label_drawing: true,
                 hidden: &[],
                 previous: None,
-                icon_ready: ready,
-                icon_maker,
+                icons: IconSource {
+                    ready,
+                    maker: icon_maker,
+                },
             })
         };
         let path = "/tmp/sb/icon-v5-codex-f2f4f8-6c7086-f0af00-ee5396.png";
@@ -2406,6 +2493,7 @@ mod tests {
             stale_age_seconds: None,
             degraded_cli: false,
             previous,
+            icons: NO_ICONS,
         })
     }
 
@@ -2462,8 +2550,6 @@ mod tests {
         assert!(ring.contains(&"ring.value=0.48"), "{ring:?}");
         assert!(ring.contains(&"ring.color=0xff25be6a"), "{ring:?}");
         assert!(ring.contains(&"ring.line_width=3"), "{ring:?}");
-        assert!(ring.contains(&"ring.marker=⌘"), "{ring:?}");
-        assert!(ring.contains(&"ring.marker.padding_left=1"), "{ring:?}");
         // Double stack: 5h bar at -1, 7d bar at -7, label at +8.
         assert!(props(args, "showy_quota.commandcode.bar0").contains(&"y_offset=-1"));
         assert!(props(args, "showy_quota.commandcode.bar1").contains(&"y_offset=-7"));
@@ -2553,6 +2639,7 @@ mod tests {
             stale_age_seconds: Some(1500),
             degraded_cli: false,
             previous: None,
+            icons: NO_ICONS,
         })
     }
 
@@ -2693,19 +2780,20 @@ mod tests {
         );
     }
 
+    const ANTIGRAVITY_POOLS: &str = r#"[{"provider":"antigravity","usage":{
+        "primary":{"usedPercent":87.0,"resetsAt":"2023-11-14T23:53:20Z","windowMinutes":300},
+        "secondary":{"usedPercent":100.0,"resetsAt":"2023-11-15T06:00:00Z","windowMinutes":10080},
+        "extraRateWindows":[
+            {"id":"ag-gemini-5h","title":"Gemini 5-hour",
+             "window":{"usedPercent":87.0,"resetsAt":"2023-11-14T23:53:20Z","windowMinutes":300}},
+            {"id":"ag-gemini-weekly","title":"Gemini weekly",
+             "window":{"usedPercent":70.0,"resetsAt":"2023-11-20T06:00:00Z","windowMinutes":10080}},
+            {"id":"ag-3p-weekly","title":"Claude/GPT weekly",
+             "window":{"usedPercent":100.0,"resetsAt":"2023-11-15T06:00:00Z","windowMinutes":10080}}]}}]"#;
+
     #[test]
     fn antigravity_pools_carry_their_letters() {
-        let payload = r#"[{"provider":"antigravity","usage":{
-            "primary":{"usedPercent":87.0,"resetsAt":"2023-11-14T23:53:20Z","windowMinutes":300},
-            "secondary":{"usedPercent":100.0,"resetsAt":"2023-11-15T06:00:00Z","windowMinutes":10080},
-            "extraRateWindows":[
-                {"id":"ag-gemini-5h","title":"Gemini 5-hour",
-                 "window":{"usedPercent":87.0,"resetsAt":"2023-11-14T23:53:20Z","windowMinutes":300}},
-                {"id":"ag-gemini-weekly","title":"Gemini weekly",
-                 "window":{"usedPercent":70.0,"resetsAt":"2023-11-20T06:00:00Z","windowMinutes":10080}},
-                {"id":"ag-3p-weekly","title":"Claude/GPT weekly",
-                 "window":{"usedPercent":100.0,"resetsAt":"2023-11-15T06:00:00Z","windowMinutes":10080}}]}}]"#;
-        let frame = ring_frame(payload, &RING_ENV, None);
+        let frame = ring_frame(ANTIGRAVITY_POOLS, &RING_ENV, None);
         let args = &frame.args;
         assert!(props(args, "showy_quota.antigravity.g.ring").contains(&"ring.marker.badge=G"));
         assert!(props(args, "showy_quota.antigravity.c.ring").contains(&"ring.marker.badge=C"));
@@ -2719,6 +2807,104 @@ mod tests {
             track("showy_quota.antigravity.c.ring"),
             track("showy_quota.antigravity.g.ring")
         );
+    }
+
+    /// The ring draws the logo the rows would: the app-font glyph in font
+    /// mode when the registry maps one, else the provider PNG, requested
+    /// once per file while it is missing and drawn behind an empty marker.
+    #[test]
+    fn ring_logos_follow_the_rows_icon_choice() {
+        let env = [
+            ("SHOWY_QUOTA_SKETCHYBAR_BODY", "ring"),
+            ("SHOWY_QUOTA_SKETCHYBAR_PROVIDER_ICON_MODE", "font"),
+            ("SHOWY_QUOTA_SKETCHYBAR_IMAGE_CACHE", "/tmp/sb"),
+        ];
+        let font = settings(&env);
+        let mut payload = ANTIGRAVITY_POOLS.trim_end_matches(']').to_owned();
+        payload.push_str(
+            r#",{"provider":"codex","usage":{"secondary":{"usedPercent":30.0,"resetsAt":"2023-11-15T06:00:00Z","windowMinutes":10080}}},
+            {"provider":"mistral","usage":{"secondary":{"usedPercent":10.0,"resetsAt":"2023-11-15T06:00:00Z","windowMinutes":43200}}}]"#,
+        );
+        let units = ring_test_units(&payload, &env);
+        let mistral = "/tmp/sb/icon-v5-mistral-f2f4f8-6c7086-f0af00-ee5396.png";
+        let build = |ready: &dyn Fn(&str) -> bool| {
+            build_ring_frame(&RingFrameInputs {
+                units: &units,
+                settings: &font,
+                stale: false,
+                stale_age_seconds: None,
+                degraded_cli: false,
+                previous: None,
+                icons: IconSource { ready, maker: true },
+            })
+        };
+
+        let missing = build(&|_| false);
+        let codex = props(&missing.args, "showy_quota.codex.ring");
+        assert!(codex.contains(&"ring.marker=:codex:"), "{codex:?}");
+        assert!(codex.contains(&"ring.marker.padding_left=5"), "{codex:?}");
+        // A pool's glyph sits left of centre to make room for its letter.
+        let pool = props(&missing.args, "showy_quota.antigravity.g.ring");
+        assert!(pool.contains(&"ring.marker=:antigravity:"), "{pool:?}");
+        assert!(pool.contains(&"ring.marker.padding_left=2"), "{pool:?}");
+        // No glyph for Mistral: one request, and nothing drawn until it exists.
+        let paths: Vec<&str> = missing
+            .icon_requests
+            .iter()
+            .map(|request| request.path.as_str())
+            .collect();
+        assert_eq!(paths, [mistral]);
+        let blank = props(&missing.args, "showy_quota.mistral.ring");
+        assert!(blank.contains(&"ring.marker="), "{blank:?}");
+        assert!(
+            blank.contains(&"ring.marker.background.image.drawing=off"),
+            "{blank:?}"
+        );
+        let title = props(&missing.args, "showy_quota.mistral.pop_title");
+        assert!(title.contains(&"icon.drawing=off"), "{title:?}");
+
+        let ready = build(&|path| path == mistral);
+        assert!(ready.icon_requests.is_empty());
+        let ring = props(&ready.args, "showy_quota.mistral.ring");
+        assert!(ring.contains(&"ring.marker="), "{ring:?}");
+        assert!(
+            ring.contains(&format!("ring.marker.background.image={mistral}").as_str()),
+            "{ring:?}"
+        );
+        assert!(
+            ring.contains(&"ring.marker.background.drawing=on"),
+            "{ring:?}"
+        );
+        let title = props(&ready.args, "showy_quota.mistral.pop_title");
+        assert!(
+            title.contains(&format!("icon.background.image={mistral}").as_str()),
+            "{title:?}"
+        );
+
+        // Without font mode every provider takes its PNG; both pools of one
+        // provider share a single request.
+        let svg = settings(&[
+            ("SHOWY_QUOTA_SKETCHYBAR_BODY", "ring"),
+            ("SHOWY_QUOTA_SKETCHYBAR_IMAGE_CACHE", "/tmp/sb"),
+        ]);
+        let frame = build_ring_frame(&RingFrameInputs {
+            units: &units,
+            settings: &svg,
+            stale: false,
+            stale_age_seconds: None,
+            degraded_cli: false,
+            previous: None,
+            icons: IconSource {
+                ready: &never_ready,
+                maker: true,
+            },
+        });
+        let providers: Vec<&str> = frame
+            .icon_requests
+            .iter()
+            .map(|request| request.provider.as_str())
+            .collect();
+        assert_eq!(providers, ["codex", "antigravity", "mistral"]);
     }
 
     #[test]

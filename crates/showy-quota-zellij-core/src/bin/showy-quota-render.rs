@@ -10,7 +10,7 @@ use showy_quota_zellij_core::{
     sketchybar_frame::{
         build_frame, build_ring_frame, parse_bar_items, redeclare_reason, ring_extra_items,
         ring_item_roles, ring_redeclare_reason, row_item_roles, visibility_redeclare_reason,
-        wire_line, Body, FrameInputs, FrameOutput, FrameSettings, RingFrameInputs,
+        wire_line, Body, FrameInputs, FrameOutput, FrameSettings, IconSource, RingFrameInputs,
     },
     sketchybar_notch::{notch_layout, parse_previous_plan, NotchSettings, PreviousPlan},
     sketchybar_ring::{apply_stale_ages, ring_units},
@@ -751,17 +751,13 @@ fn run_sketchybar_frame(cli: &Cli, config: &RenderConfig, now_epoch: i64) -> Res
         (Some(path), None) => std::fs::read_to_string(path).ok(),
         _ => None,
     };
-    let icon_ready = |path: &str| {
-        std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
-    };
     let frame = build_frame(&FrameInputs {
         rows: &rows,
         settings: &settings,
         label_drawing: !plan.compact,
         hidden: &plan.hidden,
         previous: previous_frame.as_deref(),
-        icon_ready: &icon_ready,
-        icon_maker: sb.icon_maker,
+        icons: icon_source(sb),
     });
     if let Some(path) = &sb.frame {
         write_atomic(&pending_frame_path(path), &frame.frame_text)?;
@@ -783,10 +779,21 @@ fn run_sketchybar_frame(cli: &Cli, config: &RenderConfig, now_epoch: i64) -> Res
     write_output(&frame_wire_with_roles(&roles, output.to_wire()))
 }
 
+/// Whether a rasterized provider icon is ready to draw at `path`.
+fn icon_ready(path: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+}
+
+fn icon_source(sb: &SketchybarCli) -> IconSource<'static> {
+    IconSource {
+        ready: &icon_ready,
+        maker: sb.icon_maker,
+    }
+}
+
 /// `--emit sketchybar-frame` with `SHOWY_QUOTA_SKETCHYBAR_BODY=ring`: the same
-/// tick contract as the rows path, but one ring per model family. Ring mode
-/// draws font logos instead of rasterized icons, so it never requests any,
-/// and it stays out of the notch planner (no `query` record).
+/// tick contract as the rows path, icon requests included, but one ring per
+/// model family. It stays out of the notch planner (no `query` record).
 fn run_sketchybar_ring_frame(
     cli: &Cli,
     config: &RenderConfig,
@@ -890,6 +897,7 @@ fn run_sketchybar_ring_frame(
         stale_age_seconds: age_seconds,
         degraded_cli,
         previous: previous_frame.as_deref(),
+        icons: icon_source(sb),
     });
     if let Some(path) = &sb.frame {
         write_atomic(&pending_frame_path(path), &frame.frame_text)?;
