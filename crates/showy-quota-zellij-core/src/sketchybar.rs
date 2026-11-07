@@ -552,10 +552,20 @@ pub(crate) fn elapsed_marker_x(
         return None;
     }
     let window_minutes = parse_uint(win)?;
-    if window_minutes <= 0 {
+    let reset_epoch = reset_epoch(reset, now_epoch, tz_offset_minutes)?;
+    elapsed_marker_epoch(reset_epoch, window_minutes, now_epoch, bar_width)
+}
+
+/// Pacing from an already parsed reset; shared by prepared native windows.
+pub(crate) fn elapsed_marker_epoch(
+    reset_epoch: i64,
+    window_minutes: i64,
+    now_epoch: i64,
+    bar_width: i64,
+) -> Option<i64> {
+    if window_minutes <= 0 || bar_width <= 1 {
         return None;
     }
-    let reset_epoch = reset_epoch(reset, now_epoch, tz_offset_minutes)?;
     let duration = window_minutes.checked_mul(60)?;
     let start = reset_epoch.checked_sub(duration)?;
     let elapsed = now_epoch.checked_sub(start)?.clamp(0, duration);

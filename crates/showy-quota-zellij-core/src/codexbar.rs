@@ -135,6 +135,8 @@ pub struct Usage {
     pub login_method: Option<String>,
     #[serde(default, deserialize_with = "lenient")]
     pub identity: Option<UsageIdentity>,
+    #[serde(rename = "updatedAt", default, deserialize_with = "lenient")]
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -223,6 +225,10 @@ pub struct NamedWindow {
     pub window: Option<UsageWindow>,
     #[serde(rename = "usageKnown", default)]
     pub usage_known: Option<bool>,
+    /// Index into the owning prepared provider's window facts. Native
+    /// preparation sets it; payloads cannot supply it.
+    #[serde(skip)]
+    pub(crate) prepared_index: Option<usize>,
 }
 
 impl UsageWindow {

@@ -39,6 +39,50 @@ pub struct ProviderFreshness {
     pub stale: bool,
 }
 
+/// Freshness facts with an explicitly unknown age for payload-only callers.
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct SliceFreshness {
+    pub(crate) source: String,
+    #[serde(rename = "updatedAt")]
+    pub(crate) updated_at: Option<i64>,
+    #[serde(rename = "ageSeconds")]
+    pub(crate) age_seconds: Option<i64>,
+    pub(crate) stale: bool,
+}
+
+pub(crate) fn is_stale(age: Option<i64>, stale_after: i64) -> bool {
+    age.is_some_and(|age| age > stale_after)
+}
+
+pub(crate) fn slice_freshness(
+    source: &str,
+    entry: Option<&ProviderCacheMeta>,
+    file_age: Option<i64>,
+    now_epoch: i64,
+    stale_after: i64,
+) -> SliceFreshness {
+    let updated_at = entry.and_then(|meta| meta.updated_at);
+    let age_seconds = updated_at
+        .map(|epoch| age_seconds(now_epoch, Some(epoch)))
+        .or(file_age);
+    SliceFreshness {
+        source: entry.map_or_else(|| source.to_owned(), |meta| meta.source.clone()),
+        updated_at,
+        age_seconds,
+        stale: is_stale(age_seconds, stale_after),
+    }
+}
+
+/// Tri-state override shared by cache readers and state. The caller chooses
+/// whether the envelope source represents a visible row.
+pub(crate) fn degraded_cli(override_value: Option<&str>, derived: impl FnOnce() -> bool) -> bool {
+    match override_value {
+        Some("1") => true,
+        Some(value) if !value.is_empty() => false,
+        _ => derived(),
+    }
+}
+
 impl CacheFreshness {
     /// Providers whose own slice crossed the stale horizon. Empty when the
     /// whole cache is stale: the strip already says so once, and repeating it
@@ -92,21 +136,7 @@ pub struct CachePaths {
 }
 
 pub fn read_cache_from_env(now_epoch: i64) -> Result<CacheSnapshot, CacheReadError> {
-    let paths = cache_paths_from_env();
-    // Payload and source commit via a single atomic rename (see
-    // `bin/showy-quota-fetch`'s publish_cache_payload), so a snapshot we
-    // observe can never mix generations: there is no second file whose
-    // independent commit order could pair a NEW payload with STALE source
-    // metadata. The generation stamp still commits after this file, because
-    // it is derived from the published payload's on-disk identity
-    // (inode/mtime/size) and can only be minted once that identity is
-    // stable.
-    let (raw, mtime_epoch) =
-        read_usage_payload(&paths.usage_file).map_err(|source| CacheReadError {
-            path: paths.usage_file.clone(),
-            source,
-        })?;
-    let transport = crate::codexbar::unwrap_cache_transport(raw);
+    let (transport, mtime_epoch) = read_cache_transport_from_env()?;
     let freshness = freshness_from_parts(
         mtime_epoch,
         now_epoch,
@@ -119,6 +149,20 @@ pub fn read_cache_from_env(now_epoch: i64) -> Result<CacheSnapshot, CacheReadErr
         payload: transport.payload,
         freshness,
     })
+}
+
+/// Read the transport without imposing a surface's freshness policy.
+pub(crate) fn read_cache_transport_from_env(
+) -> Result<(crate::codexbar::CacheTransport, Option<i64>), CacheReadError> {
+    let paths = cache_paths_from_env();
+    // Payload and source share one atomic publish; never read metadata from
+    // a separate file that could belong to another generation.
+    let (raw, mtime_epoch) =
+        read_usage_payload(&paths.usage_file).map_err(|source| CacheReadError {
+            path: paths.usage_file,
+            source,
+        })?;
+    Ok((crate::codexbar::unwrap_cache_transport(raw), mtime_epoch))
 }
 
 fn read_usage_payload(path: &PathBuf) -> io::Result<(Vec<u8>, Option<i64>)> {
@@ -208,22 +252,27 @@ pub fn freshness_from_parts_filtered(
 ) -> CacheFreshness {
     let file_age_seconds = age_seconds(now_epoch, mtime_epoch);
     let stale_after = stale_after_seconds;
-    let stale = file_age_seconds > stale_after;
+    let stale = is_stale(Some(file_age_seconds), stale_after);
     // A provider with no recorded timestamp is as fresh as the file: a
     // legacy envelope must not invent per-provider staleness.
     let providers: Vec<ProviderFreshness> = provider_meta
         .iter()
         .map(|meta| {
-            let provider_age = match meta.updated_at {
-                Some(updated_at) => age_seconds(now_epoch, Some(updated_at)),
-                None => file_age_seconds,
-            };
+            let facts = slice_freshness(
+                &source,
+                Some(meta),
+                Some(file_age_seconds),
+                now_epoch,
+                stale_after,
+            );
             ProviderFreshness {
                 provider: meta.provider.clone(),
-                source: meta.source.clone(),
-                updated_at: meta.updated_at,
-                age_seconds: provider_age,
-                stale: provider_age > stale_after,
+                source: facts.source,
+                updated_at: facts.updated_at,
+                age_seconds: facts
+                    .age_seconds
+                    .expect("cache file age always has a sentinel"),
+                stale: facts.stale,
             }
         })
         .collect();
@@ -240,16 +289,12 @@ pub fn freshness_from_parts_filtered(
         Some(visible) => visible.iter().any(|name| name == provider),
         None => true,
     };
-    let degraded_cli = match degraded_cli_env.as_deref() {
-        Some("1") => true,
-        Some(value) if !value.is_empty() => false,
-        _ => {
-            source == "cli"
-                || providers
-                    .iter()
-                    .any(|provider| provider.source == "cli" && rendered_cli(&provider.provider))
-        }
-    };
+    let degraded_cli = degraded_cli(degraded_cli_env.as_deref(), || {
+        source == "cli"
+            || providers
+                .iter()
+                .any(|provider| provider.source == "cli" && rendered_cli(&provider.provider))
+    });
     CacheFreshness {
         age_seconds: file_age_seconds,
         stale,

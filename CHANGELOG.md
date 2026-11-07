@@ -166,6 +166,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   included) no longer forks once per config variable.
 
 ### Fixed
+- Reset credits: the SketchyBar ring popup counted used or expired credits
+  when it dated the next expiry, while the state document counted only
+  available ones. Both now count available credits only.
 - SketchyBar ring popups explain the countdown of a unit with bars as the
   bar's (`… = time until the bar resets`) and an empty lone ring as an empty
   pool; the two cases were swapped.

@@ -325,7 +325,7 @@
     },
     "presentedWindow": {
       "type": "object",
-      "required": ["slot", "label", "usageKnown", "idle", "usedPercent", "remainingPercent", "severity", "policy", "resetsAt", "resetDescription", "windowMinutes", "minutesUntilReset", "resetsAtEpoch", "expired", "urgent", "timeLeftFraction"],
+      "required": ["slot", "label", "usageKnown", "idle", "usedPercent", "remainingPercent", "severity", "policy", "resetsAt", "resetDescription", "windowMinutes", "minutesUntilReset", "countdown", "resetIn", "length", "resetsAtEpoch", "expired", "urgent", "timeLeftFraction"],
       "allOf": [{"$ref": "#/$defs/timing"}],
       "properties": {
         "slot": {"type": "string", "pattern": "^(primary|secondary|tertiary|extra:[1-9][0-9]*)$"},
@@ -339,7 +339,10 @@
         "resetsAt": {"type": ["string", "null"]},
         "resetDescription": {"type": ["string", "null"]},
         "windowMinutes": {"type": ["integer", "null"]},
-        "minutesUntilReset": {"type": ["integer", "null"]}
+        "minutesUntilReset": {"type": ["integer", "null"]},
+        "countdown": {"type": ["string", "null"], "description": "Native compact reset countdown; null when the reset does not parse."},
+        "resetIn": {"type": ["string", "null"], "description": "Native friendly reset duration; null when the reset does not parse."},
+        "length": {"type": "string", "description": "Native window length; ? when the length is unknown."}
       }
     }
   }

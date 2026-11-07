@@ -13,22 +13,24 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::cache::{
-    age_seconds, cache_paths_from_env, cli_timeout_seconds_from_env, parse_refresh_seconds,
-    read_cache_from_env, refresh_seconds_from_env, refresh_timeout_seconds_from_env,
-    stale_after_seconds_from_env, system_time_epoch, MISSING_AGE_SECONDS,
+    age_seconds, cache_paths_from_env, cli_timeout_seconds_from_env, degraded_cli, is_stale,
+    parse_refresh_seconds, read_cache_transport_from_env, refresh_seconds_from_env,
+    refresh_timeout_seconds_from_env, slice_freshness, stale_after_seconds_from_env,
+    system_time_epoch, SliceFreshness,
 };
 use crate::codexbar::{CacheTransport, ProviderCacheMeta};
 use crate::config::RenderConfig;
 use crate::metrics::{
     provider_metrics_presented, provider_presentations, FilteredMetrics, ProviderMetric,
-    ProviderPresentation, SliceFreshness,
+    ProviderPresentation,
 };
 use crate::palette::Severity;
 use crate::providers::display_name;
 use crate::render::empty_reason;
-use crate::reset::minutes_until;
 use crate::sketchybar::SketchybarOptions;
-use crate::sketchybar_ring::{apply_stale_ages, friendly_length, ring_units, RingUnit, RingWindow};
+use crate::sketchybar_ring::{
+    apply_stale_ages, friendly_length, ring_units_prepared, RingUnit, RingWindow,
+};
 
 /// SketchyBar's default `SHOWY_QUOTA_SKETCHYBAR_COMPACT_PROVIDER_COUNT`.
 const DEFAULT_COMPACT_PROVIDER_THRESHOLD: i64 = 5;
@@ -49,22 +51,12 @@ impl StateSource {
     /// The cache file the environment names, through the shared cache
     /// reader. A missing, unreadable or oversize file yields no payload.
     pub fn from_cache_env(now_epoch: i64) -> Self {
-        match read_cache_from_env(now_epoch) {
-            Ok(snapshot) => Self {
-                payload: Some(snapshot.payload),
-                provider_meta: snapshot
-                    .freshness
-                    .providers
-                    .iter()
-                    .map(|provider| ProviderCacheMeta {
-                        provider: provider.provider.clone(),
-                        source: provider.source.clone(),
-                        updated_at: provider.updated_at,
-                    })
-                    .collect(),
-                source: snapshot.freshness.source,
-                cache_age_seconds: Some(snapshot.freshness.age_seconds)
-                    .filter(|age| *age != MISSING_AGE_SECONDS),
+        match read_cache_transport_from_env() {
+            Ok((transport, mtime_epoch)) => Self {
+                payload: Some(transport.payload),
+                provider_meta: transport.provider_meta,
+                source: transport.source,
+                cache_age_seconds: mtime_epoch.map(|mtime| age_seconds(now_epoch, Some(mtime))),
             },
             Err(_) => Self {
                 payload: None,
@@ -306,31 +298,26 @@ struct PresentedBanked {
     note: String,
 }
 
-fn presented_ring_window(
-    window: &RingWindow,
-    known: bool,
-    now_epoch: i64,
-    tz: Option<i16>,
-) -> PresentedRingWindow {
+fn presented_ring_window(window: &RingWindow, known: bool) -> PresentedRingWindow {
     let known = known && !window.unknown;
     PresentedRingWindow {
         title: window.title.clone(),
         window_minutes: window.minutes,
         length: friendly_length(window.minutes),
         remaining_percent: known.then_some(window.remaining),
-        severity: known.then(|| window.policy.severity(window.remaining as i32)),
+        severity: known.then_some(window.severity),
         pace_fraction: window
             .expected
             .map(|expected| expected.clamp(0, 100) as f64 / 100.0),
         reset_text: window.reset_text.clone(),
-        minutes_until_reset: minutes_until(&window.reset, now_epoch, tz),
+        minutes_until_reset: window.minutes_until_reset,
         breakdown: window.breakdown,
         unknown: window.unknown,
         blocked: window.blocked,
     }
 }
 
-fn presented_ring(unit: RingUnit, now_epoch: i64, tz: Option<i16>) -> PresentedRing {
+fn presented_ring(unit: RingUnit) -> PresentedRing {
     // An errored unit's ring is its last-known arc, when the cache kept one.
     let ring_known = unit
         .error
@@ -338,11 +325,11 @@ fn presented_ring(unit: RingUnit, now_epoch: i64, tz: Option<i16>) -> PresentedR
         .is_none_or(|error| error.last_remaining.is_some());
     PresentedRing {
         name: display_name(&unit.provider),
-        ring: presented_ring_window(&unit.ring, ring_known, now_epoch, tz),
+        ring: presented_ring_window(&unit.ring, ring_known),
         bars: unit
             .bars
             .iter()
-            .map(|bar| presented_ring_window(bar, true, now_epoch, tz))
+            .map(|bar| presented_ring_window(bar, true))
             .collect(),
         urgent: unit.error.is_none()
             && unit
@@ -383,16 +370,13 @@ fn presented_ring(unit: RingUnit, now_epoch: i64, tz: Option<i16>) -> PresentedR
 /// the SketchyBar ring frame uses. An unreadable payload has no rings.
 fn presented_rings(
     source: &StateSource,
+    filtered: &FilteredMetrics,
     config: &RenderConfig,
     settings: &StateSettings,
     whole_stale: bool,
-    degraded_cli: bool,
     provider_freshness: &BTreeMap<String, SliceFreshness>,
     now_epoch: i64,
 ) -> Vec<PresentedRing> {
-    let Some(payload) = source.payload.as_deref() else {
-        return Vec::new();
-    };
     let stale_providers: Vec<String> = provider_freshness
         .iter()
         .filter(|(_, freshness)| freshness.stale)
@@ -404,14 +388,13 @@ fn presented_rings(
         .collect();
     let options = SketchybarOptions {
         stale: whole_stale,
-        degraded_cli,
+        // Degradation belongs to the strip marker, not individual rings.
+        degraded_cli: false,
         bar_width: settings.pace_width,
         stale_providers: &stale_providers,
     };
     let tz = config.reset_description_timezone_offset_minutes;
-    let Ok(mut units) = ring_units(payload, config, now_epoch, options) else {
-        return Vec::new();
-    };
+    let mut units = ring_units_prepared(&filtered.records, config, now_epoch, options);
     apply_stale_ages(
         &mut units,
         source.cache_age_seconds,
@@ -419,10 +402,7 @@ fn presented_rings(
         now_epoch,
         tz,
     );
-    units
-        .into_iter()
-        .map(|unit| presented_ring(unit, now_epoch, tz))
-        .collect()
+    units.into_iter().map(presented_ring).collect()
 }
 
 /// The state document as one line of JSON.
@@ -438,6 +418,7 @@ pub fn emit_state(
     let available = filtered.is_some();
     let filtered = filtered.unwrap_or_else(|| FilteredMetrics {
         metrics: Vec::new(),
+        metric_records: Vec::new(),
         records: Vec::new(),
         visible_providers: Vec::new(),
         total: 0,
@@ -446,10 +427,7 @@ pub fn emit_state(
 
     let stale_after = settings.stale_after_seconds;
     // `--stale` forces the snapshot stale, as for every other surface.
-    let whole_stale = settings.force_stale
-        || source
-            .cache_age_seconds
-            .is_some_and(|age| age > stale_after);
+    let whole_stale = settings.force_stale || is_stale(source.cache_age_seconds, stale_after);
     // The published map keeps each slice's own age, exactly like the cache
     // reader: a recent slice in an old file is not a stale slice.
     let provider_freshness: BTreeMap<String, SliceFreshness> = filtered
@@ -459,42 +437,41 @@ pub fn emit_state(
             let provider = metric.provider.as_str();
             (
                 provider.to_owned(),
-                slice_freshness(source, provider, now_epoch, stale_after),
+                slice_freshness(
+                    &source.source,
+                    source
+                        .provider_meta
+                        .iter()
+                        .find(|meta| meta.provider == provider),
+                    source.cache_age_seconds,
+                    now_epoch,
+                    stale_after,
+                ),
             )
         })
         .collect();
     // A pane draws a wholly stale snapshot (old file, or `--stale`) stale
     // everywhere, as the bars grey every provider.
-    let presented = provider_presentations(
-        &filtered,
-        config,
-        now_epoch,
-        settings.pace_width,
-        |provider| {
-            let mut freshness = provider_freshness
-                .get(provider)
-                .cloned()
-                .unwrap_or_else(|| slice_freshness(source, provider, now_epoch, stale_after));
-            freshness.stale |= whole_stale;
-            freshness
-        },
-    );
+    let presented = provider_presentations(&filtered, |provider| {
+        let mut freshness = provider_freshness
+            .get(provider)
+            .cloned()
+            .expect("every metric row has freshness");
+        freshness.stale |= whole_stale;
+        freshness
+    });
 
     // The envelope source is only the starting point: a `cli` publish whose
     // slices were all filtered out shows no CLI-sourced row, and a serve
     // publish can carry a CLI-sourced slice forward.
     // `--degraded-cli` forces the marker on, as for every other surface.
     let degraded = settings.force_degraded_cli
-        || match settings.degraded_cli.as_deref() {
-            Some("1") => true,
-            Some(value) if !value.is_empty() => false,
-            _ => {
-                (source.source == "cli" && !filtered.metrics.is_empty())
-                    || provider_freshness
-                        .values()
-                        .any(|freshness| freshness.source == "cli")
-            }
-        };
+        || degraded_cli(settings.degraded_cli.as_deref(), || {
+            (source.source == "cli" && !filtered.metrics.is_empty())
+                || provider_freshness
+                    .values()
+                    .any(|freshness| freshness.source == "cli")
+        });
     let providers: Vec<&str> = filtered
         .metrics
         .iter()
@@ -512,10 +489,10 @@ pub fn emit_state(
     let rings = if available {
         presented_rings(
             source,
+            &filtered,
             config,
             settings,
             whole_stale,
-            degraded,
             &provider_freshness,
             now_epoch,
         )
@@ -563,40 +540,13 @@ pub fn emit_state(
     serde_json::to_string(&document).expect("state document serializes")
 }
 
-/// One provider's slice freshness from the envelope's `providerMeta`. The
-/// file's mtime dates the publish, not each record: a provider whose fetch
-/// failed is republished with its previous slice, and only the map says so.
-/// A provider the map does not describe is as old as the file and takes the
-/// envelope source.
-fn slice_freshness(
-    source: &StateSource,
-    provider: &str,
-    now_epoch: i64,
-    stale_after: i64,
-) -> SliceFreshness {
-    let entry = source
-        .provider_meta
-        .iter()
-        .find(|meta| meta.provider == provider);
-    let updated_at = entry.and_then(|meta| meta.updated_at);
-    let age = match updated_at {
-        Some(updated_at) => Some(age_seconds(now_epoch, Some(updated_at))),
-        None => source.cache_age_seconds,
-    };
-    SliceFreshness {
-        source: entry.map_or_else(|| source.source.clone(), |meta| meta.source.clone()),
-        updated_at,
-        age_seconds: age,
-        stale: age.is_some_and(|age| age > stale_after),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Value};
 
     use super::*;
     use crate::config::ThresholdOverride;
+    use crate::sketchybar_ring::ring_units;
 
     /// 2099-01-01T00:00:00Z.
     const NOW: i64 = 4_070_908_800;
@@ -666,6 +616,49 @@ mod tests {
             },
             {"provider": "nebula", "usage": {"primary": {"usedPercent": 5, "windowMinutes": 10080}}}
         ])
+    }
+
+    #[test]
+    fn provider_windows_publish_native_reset_and_length_text() {
+        let state = state(
+            &source(json!([{"provider": "codex", "usage": {
+                "primary": {"usedPercent": 20, "resetsAt": "2099-01-01T02:05:00Z", "windowMinutes": 300},
+                "secondary": {"usedPercent": 40, "resetsAt": "unparseable", "windowMinutes": 90},
+                "tertiary": {"usedPercent": 0}
+            }}])),
+            &config(),
+            &settings(),
+        );
+        let windows = &presented(&state, "codex")["windows"];
+        assert_eq!(windows[0]["countdown"], "2:05");
+        assert_eq!(windows[0]["resetIn"], "2h 05m");
+        assert_eq!(windows[0]["length"], "5h");
+        assert!(windows[1]["countdown"].is_null());
+        assert!(windows[1]["resetIn"].is_null());
+        assert_eq!(windows[1]["length"], "90m");
+        assert!(windows[2]["countdown"].is_null());
+        assert!(windows[2]["resetIn"].is_null());
+        assert_eq!(windows[2]["length"], "?");
+    }
+
+    #[test]
+    fn prepared_records_keep_duplicate_provider_rows_distinct() {
+        let state = state(
+            &source(json!([
+                {"provider": "codex", "usage": {"primary": {"usedPercent": 20}}},
+                {"provider": "bad provider", "usage": {"primary": {"usedPercent": 1}}},
+                {"provider": "codex", "usage": {"primary": {"usedPercent": 70}}}
+            ])),
+            &config(),
+            &settings(),
+        );
+        let providers = state["presentation"]["providers"].as_array().unwrap();
+        let used: Vec<_> = providers
+            .iter()
+            .map(|provider| provider["windows"][0]["usedPercent"].clone())
+            .collect();
+        assert_eq!(used, vec![json!(20), json!(70)]);
+        assert_eq!(rings(&state).len(), 2);
     }
 
     #[test]
@@ -875,6 +868,10 @@ mod tests {
         assert_eq!(
             extras["bankedResets"],
             json!({"availableCount": 2, "soonestExpiresAt": NOW + 14 * 86_400})
+        );
+        assert_eq!(
+            ring(&state, "claude")["banked"],
+            json!({"count": 2, "note": "2 free resets banked · next expires in 14d 0h (15 Jan)"})
         );
         assert_eq!(
             extras["credits"],

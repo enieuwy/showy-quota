@@ -21,31 +21,27 @@
 //! same reset/window math as the rows’ elapsed markers — only windows with a
 //! usable reset carry one.
 
-use serde::Deserialize;
-use serde_json::Value;
-use std::collections::HashMap;
-
 use crate::cache::MISSING_AGE_SECONDS;
 use crate::codexbar::{
-    extras_are_model_pools, is_errored, is_renderable, valid_provider_id, NamedWindow,
-    ProviderRecord,
+    extras_are_model_pools, is_errored, is_renderable, NamedWindow, ProviderRecord,
 };
 use crate::config::RenderConfig;
-use crate::metrics::{display_array, error_kind, sanitize_error_message, ErrorKind};
-use crate::providers::{capitalize, display_name};
+use crate::metrics::{
+    error_kind, prepare_records, sanitize_error_message, ErrorKind, PreparedProvider,
+    PresentedWindow,
+};
+use crate::providers::display_name;
 use crate::render::{
     extra_families, family_label, format_countdown, window_not_started, RenderError,
 };
-use crate::reset::{epoch_clock, minutes_until, reset_clock, reset_epoch};
-use crate::sketchybar::{
-    elapsed_marker_x, marker_percentage_from_x, passes_filters, provider_status, sanitize_field,
-    sort_records, SketchybarOptions,
-};
+use crate::reset::{epoch_clock, minutes_until_epoch, reset_clock};
+use crate::sketchybar::{sanitize_field, sort_records, SketchybarOptions};
 
 /// One window in a ring unit: the ring itself or one bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingWindow {
     pub policy: crate::config::ThresholdPolicy,
+    pub(crate) severity: crate::palette::Severity,
     /// Window name (`Weekly`, `Session`, `Total`, …).
     pub title: String,
     /// Window length in minutes, when CodexBar reports it.
@@ -56,6 +52,8 @@ pub struct RingWindow {
     pub expected: Option<i64>,
     /// Raw reset string (`resetsAt // resetDescription // ""`).
     pub reset: String,
+    /// Parsed once during native window preparation.
+    pub minutes_until_reset: Option<i64>,
     /// Popup reset column (`2h 40m`, `idle`, `?`); the header says "resets in".
     pub reset_text: String,
     /// A part of the ring’s own window rather than a shorter window: no pace.
@@ -153,14 +151,10 @@ impl RingUnit {
 /// Prefix of a label that counts to the refill of a blocking window.
 pub const REFILL_GLYPH: &str = "↻";
 
-const SLOT_NAMES: [&str; 3] = ["primary", "secondary", "tertiary"];
-
 /// Per-tick numbers every window assembly needs.
 #[derive(Debug, Clone, Copy)]
 struct TickCtx {
     now_epoch: i64,
-    bar_width: i64,
-    tz: Option<i16>,
     stale: bool,
     stale_mark: bool,
 }
@@ -173,86 +167,78 @@ pub fn ring_units(
     now_epoch: i64,
     options: SketchybarOptions,
 ) -> Result<Vec<RingUnit>, RenderError> {
-    let indexed = parse_ring_payload(payload, config)?;
-    let mut visible: Vec<&(ProviderRecord, Value)> = indexed
+    let prepared = prepare_records(payload, config, now_epoch, options.bar_width, false)?;
+    Ok(ring_units_prepared(
+        &prepared.records,
+        config,
+        now_epoch,
+        options,
+    ))
+}
+
+/// Assemble rings without parsing or filtering the state payload again.
+pub(crate) fn ring_units_prepared(
+    prepared: &[PreparedProvider],
+    config: &RenderConfig,
+    now_epoch: i64,
+    options: SketchybarOptions,
+) -> Vec<RingUnit> {
+    let mut visible: Vec<&PreparedProvider> = prepared
         .iter()
-        .filter(|(record, _)| {
-            (is_renderable(record) || is_errored(record)) && passes_filters(record, config)
-        })
+        .filter(|prepared| is_renderable(&prepared.record) || is_errored(&prepared.record))
         .collect();
     {
-        let mut records: Vec<&ProviderRecord> = visible.iter().map(|pair| &pair.0).collect();
+        let mut records: Vec<&ProviderRecord> =
+            visible.iter().map(|prepared| &prepared.record).collect();
         sort_records(&mut records, config);
         let order: Vec<String> = records
             .iter()
             .map(|record| record.provider.clone())
             .collect();
-        visible.sort_by_key(|(record, _)| {
+        visible.sort_by_key(|prepared| {
             order
                 .iter()
-                .position(|provider| provider == &record.provider)
+                .position(|provider| provider == &prepared.record.provider)
                 .unwrap_or(usize::MAX)
         });
     }
     let mut units = Vec::new();
-    for (record, raw) in visible {
-        units.extend(provider_units(record, raw, config, now_epoch, &options));
+    for prepared in visible {
+        units.extend(provider_units(prepared, config, now_epoch, &options));
     }
-    Ok(units)
-}
-
-/// [`crate::metrics::display_array`]'s transport, keeping each surviving
-/// record’s raw element for the fields the typed record does not carry
-/// (`rateWindowLabels`, `codexResetCredits`, `status.description`,
-/// `usage.updatedAt`).
-fn parse_ring_payload(
-    payload: &[u8],
-    config: &RenderConfig,
-) -> Result<Vec<(ProviderRecord, Value)>, RenderError> {
-    Ok(display_array(payload)?
-        .into_iter()
-        .filter_map(|raw| {
-            let mut record = ProviderRecord::deserialize(&raw).ok()?;
-            (valid_provider_id(&record.provider) && config.filter_record_windows(&mut record))
-                .then_some((record, raw))
-        })
-        .collect())
+    units
 }
 
 fn provider_units(
-    record: &ProviderRecord,
-    raw: &Value,
+    prepared: &PreparedProvider,
     config: &RenderConfig,
     now_epoch: i64,
     options: &SketchybarOptions,
 ) -> Vec<RingUnit> {
+    let record = &prepared.record;
     let stale = options.stale_for(&record.provider);
     let stale_mark = stale && !options.stale;
-    let tz = config.reset_description_timezone_offset_minutes;
-    let bar_width = options.bar_width.clamp(2, 4_096);
     if is_errored(record) {
-        return vec![error_unit(record, raw, config, now_epoch, stale)];
+        return vec![error_unit(prepared, config, now_epoch, stale)];
     }
     let tick = TickCtx {
         now_epoch,
-        bar_width,
-        tz,
         stale,
         stale_mark,
     };
     if extras_are_model_pools(&record.provider) {
-        let pools = pool_units(record, raw, config, tick);
+        let pools = pool_units(prepared, config, tick);
         if !pools.is_empty() {
             return pools;
         }
     }
-    let mut windows = positional_windows(record, raw);
+    let mut windows = positional_windows(prepared);
     if let Some(usage) = record.usage.as_ref() {
         windows.extend(
             config
                 .selected_extras(&record.provider, &usage.extra_rate_windows)
                 .into_iter()
-                .filter_map(extra_window),
+                .filter_map(|extra| extra_window(prepared, extra)),
         );
     }
     vec![family_unit(
@@ -260,94 +246,78 @@ fn provider_units(
         &display_name(&record.provider),
         None,
         windows,
-        record,
-        raw,
+        prepared,
         config,
         tick,
     )]
 }
 
 /// A selected extra window as a bar of its provider’s unit.
-fn extra_window(extra: &NamedWindow) -> Option<RawWindow> {
-    let window = extra.window.as_ref()?;
-    Some(RawWindow {
-        slot: "",
-        title: sanitize_field(
-            extra
-                .title
-                .as_deref()
-                .or(extra.id.as_deref())
-                .unwrap_or("Extra"),
-        ),
-        minutes: window.window_minutes(),
-        used: window.used_percent?,
-        reset: window.reset_value().unwrap_or_default().to_owned(),
-        unknown: extra.usage_known == Some(false),
-        extra: true,
-    })
+fn extra_window(prepared: &PreparedProvider, extra: &NamedWindow) -> Option<RawWindow> {
+    extra.window.as_ref()?.used_percent?;
+    let facts = prepared.extra(extra)?;
+    Some(RawWindow::new(
+        facts,
+        extra.usage_known == Some(false),
+        true,
+    ))
 }
 
-/// Positional windows with a numeric `usedPercent`, in slot order.
-fn positional_windows(record: &ProviderRecord, raw: &Value) -> Vec<RawWindow> {
-    let labels = string_map(raw.get("rateWindowLabels"));
-    let usage = match record.usage.as_ref() {
-        Some(usage) => usage,
-        None => return Vec::new(),
-    };
-    let slots = [
-        usage.primary.as_ref(),
-        usage.secondary.as_ref(),
-        usage.tertiary.as_ref(),
-    ];
-    SLOT_NAMES
+/// Positional windows with a numeric measurement, in original slot order.
+fn positional_windows(prepared: &PreparedProvider) -> Vec<RawWindow> {
+    prepared
+        .positional
         .iter()
-        .zip(slots)
-        .filter_map(|(slot, window)| {
-            let window = window?;
-            let used = window.used_percent?;
-            Some(RawWindow {
-                slot,
-                title: labels
-                    .get(*slot)
-                    .cloned()
-                    .unwrap_or_else(|| capitalize(slot)),
-                minutes: window.window_minutes(),
-                used,
-                reset: window.reset_value().unwrap_or_default().to_owned(),
-                unknown: false,
-                extra: false,
-            })
-        })
+        .flatten()
+        .map(|&index| &prepared.windows[index])
+        .filter(|window| window.usage_known)
+        .map(|window| RawWindow::new(window, false, false))
         .collect()
 }
 
 struct RawWindow {
-    slot: &'static str,
     title: String,
     minutes: Option<i64>,
-    used: f64,
+    remaining: i64,
     reset: String,
-    /// A `usageKnown:false` placeholder: drawn full with no pace.
+    reset_minutes: Option<i64>,
+    expected: Option<i64>,
+    policy: crate::config::ThresholdPolicy,
+    severity: crate::palette::Severity,
     unknown: bool,
-    /// A selected `extraRateWindows` entry: a separate limit beside the
-    /// positional windows. It never becomes the ring, never blocks another
-    /// window, and keeps its pace even at the ring’s length.
     extra: bool,
 }
 
-/// Eight arguments, each used: identity, windows, and tick numbers stay
-/// separate rather than hiding in one bag struct.
-#[allow(clippy::too_many_arguments)]
+impl RawWindow {
+    fn new(facts: &PresentedWindow, unknown: bool, extra: bool) -> Self {
+        Self {
+            title: facts.ring_label.clone(),
+            minutes: facts.ring_minutes,
+            remaining: i64::from(facts.remaining_percent.unwrap_or(0)),
+            reset: facts.reset.clone(),
+            reset_minutes: facts.ring_reset_minutes,
+            expected: facts
+                .ring_timing
+                .time_left_fraction
+                .map(|fraction| (fraction * 100.0).round() as i64),
+            policy: facts.policy,
+            unknown,
+            severity: facts.severity.unwrap_or_else(|| facts.policy.severity(0)),
+            extra,
+        }
+    }
+}
+
 fn family_unit(
     unit: &str,
     title: &str,
     pool: Option<char>,
     raws: Vec<RawWindow>,
-    record: &ProviderRecord,
-    raw: &Value,
+    prepared: &PreparedProvider,
     config: &RenderConfig,
     tick: TickCtx,
 ) -> RingUnit {
+    let record = &prepared.record;
     // Extras follow the positional windows; with no positional window at all
     // (not renderable in practice) they stand in as the unit’s own windows.
     let (raws, extra_raws): (Vec<RawWindow>, Vec<RawWindow>) =
@@ -381,29 +351,21 @@ fn family_unit(
         .filter(|index| Some(*index) != ring_index)
         .map(|index| {
             let breakdown = raws[index].minutes == ring_minutes;
-            assemble(
-                &raws[index],
-                breakdown,
-                tick,
-                config.policy(&record.provider, raws[index].slot, raws[index].minutes),
-            )
+            assemble(&raws[index], breakdown, tick)
         })
         .collect();
     // A lone window draws the ring only; a missing window draws nothing.
     let ring = match ring_index.and_then(|index| raws.get(index)) {
-        Some(raw) => assemble(
-            raw,
-            false,
-            tick,
-            config.policy(&record.provider, raw.slot, raw.minutes),
-        ),
+        Some(raw) => assemble(raw, false, tick),
         None => RingWindow {
             policy: config.policy(&record.provider, "", None),
+            severity: config.policy(&record.provider, "", None).severity(0),
             title: String::new(),
             minutes: None,
             remaining: 0,
             expected: None,
             reset: String::new(),
+            minutes_until_reset: None,
             reset_text: "idle".into(),
             breakdown: false,
             unknown: false,
@@ -430,14 +392,7 @@ fn family_unit(
     // ring, or an empty positional bar longer than the extra, blocks it.
     let mut extra_bars: Vec<RingWindow> = extra_raws
         .iter()
-        .map(|raw| {
-            assemble(
-                raw,
-                false,
-                tick,
-                config.policy(&record.provider, raw.slot, raw.minutes),
-            )
-        })
+        .map(|raw| assemble(raw, false, tick))
         .collect();
     if !tick.stale {
         for bar in &mut extra_bars {
@@ -470,7 +425,9 @@ fn family_unit(
         blockers
             .iter()
             .filter_map(|window| {
-                minutes_until(&window.reset, tick.now_epoch, tick.tz).map(|m| (*window, Some(m)))
+                window
+                    .minutes_until_reset
+                    .map(|minutes| (*window, Some(minutes)))
             })
             .max_by_key(|(_, minutes)| *minutes)
             .or_else(|| blockers.first().map(|window| (*window, None)))
@@ -481,12 +438,11 @@ fn family_unit(
         Some((window, Some(minutes))) => (window, short_age(minutes * 60), Some(minutes)),
         Some((window, None)) => (window, "?".to_owned(), None),
         None => {
-            let (text, minutes) = countdown(shortest, tick.now_epoch, tick.tz);
+            let (text, minutes) = countdown(shortest);
             (shortest, text, minutes)
         }
     };
     let shortest_title = counted.title.clone();
-    let shortest_remaining = counted.remaining;
     let time_warn_minutes = counted.policy.time;
     let refill_glyph = if refill.is_some() { REFILL_GLYPH } else { "" };
     let label = if tick.stale_mark {
@@ -494,7 +450,7 @@ fn family_unit(
     } else if config.severity_glyphs && !tick.stale {
         format!(
             "{}{refill_glyph}{countdown_text}",
-            counted.policy.severity(shortest_remaining as i32).marker()
+            counted.severity.marker()
         )
     } else {
         format!("{refill_glyph}{countdown_text}")
@@ -539,8 +495,8 @@ fn family_unit(
         stale_mark: tick.stale_mark,
         stale_note: None,
         error: None,
-        incident: incident_for(record, raw),
-        banked: banked_for(raw, tick.now_epoch, tick.tz),
+        incident: incident_for(prepared),
+        banked: banked_for(prepared, tick.now_epoch),
     }
 }
 
@@ -598,67 +554,34 @@ pub fn short_age(seconds: i64) -> String {
     }
 }
 
-fn assemble(
-    raw: &RawWindow,
-    breakdown: bool,
-    tick: TickCtx,
-    policy: crate::config::ThresholdPolicy,
-) -> RingWindow {
-    let remaining = if raw.unknown {
-        0
-    } else {
-        (100 - raw.used.floor().clamp(0.0, 100.0) as i64).clamp(0, 100)
-    };
+fn assemble(raw: &RawWindow, breakdown: bool, tick: TickCtx) -> RingWindow {
     let expected = if tick.stale || breakdown || raw.unknown {
         None
     } else {
-        expected_percent(
-            &raw.reset,
-            raw.minutes,
-            tick.now_epoch,
-            tick.bar_width,
-            tick.tz,
-        )
+        raw.expected
     };
     RingWindow {
-        policy,
+        policy: raw.policy,
+        severity: raw.severity,
         title: sanitize_field(&raw.title),
         minutes: raw.minutes,
-        remaining,
+        remaining: raw.remaining,
         expected,
         reset: raw.reset.clone(),
-        reset_text: reset_text(&raw.reset, tick.now_epoch, tick.tz),
+        minutes_until_reset: raw.reset_minutes,
+        reset_text: match raw.reset_minutes {
+            Some(minutes) => friendly_duration(minutes),
+            None if raw.reset.is_empty() => "idle".into(),
+            None => "?".into(),
+        },
         breakdown,
         unknown: raw.unknown,
         blocked: false,
     }
 }
 
-/// Percent of time left in the window, from the same reset/window math as the
-/// rows’ elapsed markers. `None` draws no pace tick or knob.
-fn expected_percent(
-    reset: &str,
-    minutes: Option<i64>,
-    now_epoch: i64,
-    bar_width: i64,
-    tz: Option<i16>,
-) -> Option<i64> {
-    let win = minutes.filter(|minutes| *minutes > 0)?.to_string();
-    let marker = elapsed_marker_x(reset, &win, now_epoch, bar_width, tz)?;
-    marker_percentage_from_x(marker, bar_width)
-}
-
-fn reset_text(reset: &str, now_epoch: i64, tz: Option<i16>) -> String {
-    match minutes_until(reset, now_epoch, tz) {
-        // The popup header already says "resets in"; the cell is the duration.
-        Some(minutes) => friendly_duration(minutes),
-        None if reset.is_empty() => "idle".into(),
-        None => "?".into(),
-    }
-}
-
-fn countdown(window: &RingWindow, now_epoch: i64, tz: Option<i16>) -> (String, Option<i64>) {
-    match minutes_until(&window.reset, now_epoch, tz) {
+fn countdown(window: &RingWindow) -> (String, Option<i64>) {
+    match window.minutes_until_reset {
         Some(minutes) => (format_countdown(minutes), Some(minutes)),
         None if window_not_started(Some(window.reset.as_str()), window.remaining) => {
             ("idle".into(), None)
@@ -712,12 +635,8 @@ fn unit_note(
 /// [`extra_families`]. A family with no measured window draws nothing. The
 /// family letter is the `ring.marker.badge` and the item id suffix
 /// (`antigravity.g`).
-fn pool_units(
-    record: &ProviderRecord,
-    raw: &Value,
-    config: &RenderConfig,
-    tick: TickCtx,
-) -> Vec<RingUnit> {
+fn pool_units(prepared: &PreparedProvider, config: &RenderConfig, tick: TickCtx) -> Vec<RingUnit> {
+    let record = &prepared.record;
     let Some(usage) = record.usage.as_ref() else {
         return Vec::new();
     };
@@ -730,22 +649,17 @@ fn pool_units(
                 .windows
                 .iter()
                 .filter_map(|extra| {
-                    let window = extra.window.as_ref()?;
-                    let title = sanitize_field(extra.title.as_deref().unwrap_or_default());
-                    Some(RawWindow {
-                        slot: "",
-                        // Untitled extras still name their family.
-                        title: if title.is_empty() {
-                            family.title.to_owned()
-                        } else {
-                            title
-                        },
-                        minutes: window.window_minutes(),
-                        used: window.used_percent?,
-                        reset: window.reset_value().unwrap_or_default().to_owned(),
-                        unknown: extra.usage_known == Some(false),
-                        extra: false,
-                    })
+                    extra.window.as_ref()?.used_percent?;
+                    let facts = prepared.extra(extra)?;
+                    let mut raw = RawWindow::new(facts, extra.usage_known == Some(false), false);
+                    // Untitled extras still name their family.
+                    raw.title = extra
+                        .title
+                        .as_deref()
+                        .map(sanitize_field)
+                        .filter(|title| !title.is_empty())
+                        .unwrap_or_else(|| family.title.to_owned());
+                    Some(raw)
                 })
                 .collect();
             let pool = family_label(Some(family.title));
@@ -754,8 +668,7 @@ fn pool_units(
                 &format!("{provider_name} · {pool} = {} pool", family.title),
                 Some(pool),
                 windows,
-                record,
-                raw,
+                prepared,
                 config,
                 tick,
             );
@@ -766,12 +679,12 @@ fn pool_units(
 }
 
 fn error_unit(
-    record: &ProviderRecord,
-    raw: &Value,
+    prepared: &PreparedProvider,
     config: &RenderConfig,
     now_epoch: i64,
     stale: bool,
 ) -> RingUnit {
+    let record = &prepared.record;
     let message = record
         .error
         .as_ref()
@@ -789,29 +702,24 @@ fn error_unit(
     // The fetch keeps the previous cache’s usage beside a fresh error, so an
     // errored provider can still show its last-known arc, dimmed grey. The
     // arc is the longest window’s, like the live ring.
-    let last_remaining = record.usage.as_ref().and_then(|usage| {
-        [
-            usage.primary.as_ref(),
-            usage.secondary.as_ref(),
-            usage.tertiary.as_ref(),
-        ]
-        .into_iter()
+    let last_remaining = prepared
+        .positional
+        .iter()
         .flatten()
-        .filter(|window| window.used_percent.is_some())
+        .map(|&index| &prepared.windows[index])
+        .filter(|window| window.usage_known)
         .max_by(|a, b| {
-            a.window_minutes().cmp(&b.window_minutes()).then_with(|| {
-                b.used_percent
-                    .partial_cmp(&a.used_percent)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            })
+            a.window_minutes
+                .cmp(&b.window_minutes)
+                .then_with(|| b.used_percent.cmp(&a.used_percent))
         })
-        .and_then(|window| window.used_percent)
-        .map(|used| (100 - used.floor().clamp(0.0, 100.0) as i64).clamp(0, 100))
-    });
+        .and_then(|window| window.remaining_percent)
+        .map(i64::from);
     let last_at = last_remaining.and_then(|_| {
-        raw.get("usage")
-            .and_then(|usage| usage.get("updatedAt"))
-            .and_then(|at| at.as_str())
+        record
+            .usage
+            .as_ref()
+            .and_then(|usage| usage.updated_at.as_deref())
             .and_then(|at| {
                 reset_clock(
                     at,
@@ -833,11 +741,15 @@ fn error_unit(
         pool_name: None,
         ring: RingWindow {
             policy: config.policy(&record.provider, "", None),
+            severity: config
+                .policy(&record.provider, "", None)
+                .severity(last_remaining.unwrap_or(0) as i32),
             title: String::new(),
             minutes: None,
             remaining: last_remaining.unwrap_or(0),
             expected: None,
             reset: String::new(),
+            minutes_until_reset: None,
             reset_text: "idle".into(),
             breakdown: false,
             unknown: false,
@@ -860,70 +772,47 @@ fn error_unit(
             last_remaining,
             last_at,
         }),
-        incident: incident_for(record, raw),
+        incident: incident_for(prepared),
         banked: None,
     }
 }
 
-/// The rows' status reading (`provider_status`), plus the description the
-/// popup shows; `None` without an active incident.
-fn incident_for(record: &ProviderRecord, raw: &Value) -> Option<RingIncident> {
-    let (indicator, url) = provider_status(record);
-    if indicator == "none" {
-        return None;
-    }
-    let description = raw
-        .get("status")
-        .and_then(|status| status.get("description"))
-        .and_then(|description| description.as_str())
-        .map(sanitize_field)
-        .filter(|description| !description.is_empty())
-        .unwrap_or_else(|| indicator.clone());
+/// Surface-specific incident text from the shared normalized metadata.
+fn incident_for(prepared: &PreparedProvider) -> Option<RingIncident> {
+    let status = prepared.status.as_ref()?;
     Some(RingIncident {
-        indicator,
-        description,
-        url,
+        indicator: status.indicator.clone(),
+        description: status
+            .description
+            .clone()
+            .unwrap_or_else(|| status.indicator.clone()),
+        url: status.url.clone().unwrap_or_default(),
     })
 }
 
 /// CodexBar's label for the reset-inventory row in `usage.details`.
 const RESET_CREDITS_DETAIL_LABEL: &str = "Limit Reset Credits";
 
-fn banked_for(raw: &Value, now_epoch: i64, tz: Option<i16>) -> Option<RingBanked> {
-    let usage = raw.get("usage")?;
-    match usage.get("codexResetCredits") {
-        Some(credits) => codex_banked(credits, now_epoch, tz),
-        None => detail_banked(usage),
+fn banked_for(prepared: &PreparedProvider, now_epoch: i64) -> Option<RingBanked> {
+    match prepared.extras.banked_resets.as_ref() {
+        Some(credits) => codex_banked(credits, now_epoch),
+        None => detail_banked(&prepared.extras.details),
     }
 }
 
 /// Claude and Grok carry no structured inventory in CLI/serve JSON; CodexBar
 /// renders it as a `details` row (`value` "N available", `secondaryValue`
 /// "Expires …" formatted at fetch time), so the expiry is shown verbatim.
-fn detail_banked(usage: &Value) -> Option<RingBanked> {
-    let row = usage
-        .get("details")?
-        .as_array()?
+fn detail_banked(details: &[crate::metrics::DetailFacts]) -> Option<RingBanked> {
+    let row = details
         .iter()
-        .filter_map(|section| section.get("rows").and_then(Value::as_array))
-        .flatten()
-        .find(|row| row.get("label").and_then(Value::as_str) == Some(RESET_CREDITS_DETAIL_LABEL))?;
-    let count = row
-        .get("value")?
-        .as_str()?
-        .split_whitespace()
-        .next()?
-        .parse::<i64>()
-        .ok()?;
+        .find(|row| row.label == RESET_CREDITS_DETAIL_LABEL)?;
+    let count = row.value.split_whitespace().next()?.parse::<i64>().ok()?;
     if count <= 0 {
         return None;
     }
     let plural = if count == 1 { "reset" } else { "resets" };
-    let expiry = row
-        .get("secondaryValue")
-        .and_then(Value::as_str)
-        .map(sanitize_field)
-        .filter(|expiry| !expiry.is_empty());
+    let expiry = row.secondary_value.as_deref();
     let note = match expiry {
         Some(expiry) => match expiry.strip_prefix("Expires ") {
             Some(when) => format!("{count} free {plural} banked · next expires {when}"),
@@ -934,24 +823,17 @@ fn detail_banked(usage: &Value) -> Option<RingBanked> {
     Some(RingBanked { count, note })
 }
 
-fn codex_banked(credits: &Value, now_epoch: i64, tz: Option<i16>) -> Option<RingBanked> {
-    let count = credits.get("availableCount")?.as_i64()?;
+fn codex_banked(credits: &crate::metrics::BankedResets, now_epoch: i64) -> Option<RingBanked> {
+    let count = credits.available_count;
     if count <= 0 {
         return None;
     }
     let plural = if count == 1 { "reset" } else { "resets" };
     let next = credits
-        .get("credits")
-        .and_then(Value::as_array)
-        .and_then(|credits| {
-            credits
-                .iter()
-                .filter_map(|credit| credit.get("expires_at").and_then(Value::as_str))
-                .filter_map(|expires| minutes_until(expires, now_epoch, tz).map(|m| (m, expires)))
-                .min_by_key(|(minutes, _)| *minutes)
-        });
+        .soonest_expires_at
+        .and_then(|epoch| minutes_until_epoch(epoch, now_epoch).map(|minutes| (minutes, epoch)));
     let note = match next {
-        Some((minutes, expires)) => match expiry_day(expires, now_epoch, tz) {
+        Some((minutes, expires)) => match expiry_day(expires) {
             Some(day) => format!(
                 "{count} free {plural} banked · next expires in {} ({day})",
                 friendly_duration(minutes),
@@ -966,10 +848,8 @@ fn codex_banked(credits: &Value, now_epoch: i64, tz: Option<i16>) -> Option<Ring
     Some(RingBanked { count, note })
 }
 
-/// `5 Oct` for an expiry timestamp, in UTC so the date never depends on the
-/// host timezone. Empty when the timestamp does not parse.
-fn expiry_day(expires: &str, now_epoch: i64, tz: Option<i16>) -> Option<String> {
-    let epoch = reset_epoch(expires, now_epoch, tz)?;
+/// UTC calendar day of the already parsed credit expiry.
+fn expiry_day(epoch: i64) -> Option<String> {
     let date = time::OffsetDateTime::from_unix_timestamp(epoch)
         .ok()?
         .date();
@@ -1005,21 +885,6 @@ pub(crate) fn friendly_length(minutes: Option<i64>) -> String {
         Some(minutes) if minutes > 0 => format!("{minutes}m"),
         _ => "?".into(),
     }
-}
-
-fn string_map(value: Option<&Value>) -> HashMap<String, String> {
-    value
-        .and_then(Value::as_object)
-        .map(|map| {
-            map.iter()
-                .filter_map(|(key, value)| {
-                    value
-                        .as_str()
-                        .map(|text| (key.clone(), sanitize_field(text)))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

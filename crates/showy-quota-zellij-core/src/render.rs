@@ -3653,6 +3653,7 @@ mod tests {
                 window_minutes: Some(10_080),
             }),
             usage_known: None,
+            prepared_index: None,
         };
         let matching_reset = NamedWindow {
             id: None,
@@ -3664,6 +3665,7 @@ mod tests {
                 window_minutes: Some(10_080),
             }),
             usage_known: None,
+            prepared_index: None,
         };
 
         assert!(!extra_contains(
@@ -3688,6 +3690,7 @@ mod tests {
                 window_minutes: Some(10_080),
             }),
             usage_known: None,
+            prepared_index: None,
         };
         let unrelated_two = NamedWindow {
             id: None,
@@ -3699,6 +3702,7 @@ mod tests {
                 window_minutes: Some(10_080),
             }),
             usage_known: None,
+            prepared_index: None,
         };
         let slots = [Some(&slot), Some(&other_slot), None];
         let extras = vec![matching_reset, unrelated_one, unrelated_two];
@@ -3714,12 +3718,14 @@ mod tests {
             title: Some("Unknown".into()),
             window: Some(measured.clone()),
             usage_known: Some(false),
+            prepared_index: None,
         };
         let known_other_pool = NamedWindow {
             id: None,
             title: Some("Known".into()),
             window: Some(cycle_window("2099-01-22T00:00:00Z", 10_080)),
             usage_known: None,
+            prepared_index: None,
         };
         let slots = [Some(&measured), None, None];
         let extras = vec![unknown_duplicate, known_other_pool];
