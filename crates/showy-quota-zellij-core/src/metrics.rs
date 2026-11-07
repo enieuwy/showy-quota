@@ -678,8 +678,11 @@ pub(crate) struct ProviderPresentation {
     #[serde(rename = "ageSeconds")]
     age_seconds: Option<i64>,
     stale: bool,
-    /// Visible windows in slot order, then every extra rate window. An
-    /// errored provider keeps the last-known windows the fetcher carried.
+    /// Visible windows in slot order, then every extra rate window; a
+    /// model-pool provider whose extras mirror its slots
+    /// (`sketchybar::extras_replace_slots`) lists its extras only, as the
+    /// SketchyBar rows draw it. An errored provider keeps the last-known
+    /// windows the fetcher carried.
     windows: Vec<PresentedWindow>,
     /// `slot` of the window with the least quota left, among measured
     /// windows whose reset has not passed; ties keep the earlier window.
@@ -823,10 +826,22 @@ fn provider_presentation(
 ) -> ProviderPresentation {
     let record = &prepared.record;
     let name = display_name(&record.provider);
+    // A model-pool provider whose extras mirror its slots lists the pools
+    // only, as the SketchyBar rows draw it: its slots would repeat them.
+    let pooled = record.usage.as_ref().is_some_and(|usage| {
+        let slots = [
+            usage.primary.as_ref(),
+            usage.secondary.as_ref(),
+            usage.tertiary.as_ref(),
+        ]
+        .map(|window| window.filter(|window| window.used_percent.is_some()));
+        crate::sketchybar::extras_replace_slots(&record.provider, &slots, &usage.extra_rate_windows)
+    });
     let windows: Vec<PresentedWindow> = prepared
         .windows
         .iter()
         .filter(|window| window.visible)
+        .filter(|window| !(pooled && !window.slot.starts_with("extra:")))
         .cloned()
         .collect();
     let worst = windows

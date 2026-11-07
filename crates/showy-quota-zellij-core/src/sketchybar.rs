@@ -349,6 +349,42 @@ pub(crate) fn sanitize_field(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
 
+fn measured_extra(extra: &NamedWindow) -> bool {
+    extra
+        .window
+        .as_ref()
+        .is_some_and(|window| window.used_percent.is_some())
+}
+
+/// Whether a provider's measured extras replace its positional `slots`: a
+/// model-pool provider ([`extras_are_model_pools`]) whose every present slot
+/// is mirrored by a measured extra (same length and reset), and whose extras
+/// carry more pools than the slots expose (mirror of `render.rs::pooled_auto`).
+/// The SketchyBar rows and the state document's provider windows both ask
+/// here, so the slots never show twice beside their mirrors.
+pub(crate) fn extras_replace_slots(
+    provider: &str,
+    slots: &[Option<&UsageWindow>; 3],
+    extras: &[NamedWindow],
+) -> bool {
+    if !extras_are_model_pools(provider) {
+        return false;
+    }
+    let keys: Vec<(Option<i64>, Option<&str>)> = extras
+        .iter()
+        .filter(|extra| measured_extra(extra))
+        .filter_map(|extra| extra.window.as_ref())
+        .map(|window| (window.window_minutes(), window.resets_at.as_deref()))
+        .collect();
+    let present = slots.iter().flatten().count();
+    !keys.is_empty()
+        && keys.len() > present
+        && slots
+            .iter()
+            .flatten()
+            .all(|window| keys.contains(&(window.window_minutes(), window.resets_at.as_deref())))
+}
+
 /// Assemble up to four lanes. Slots are semantic: primary/secondary/tertiary
 /// map to fixed rows and missing slots stay empty. Extra windows selected by
 /// `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` fill the lanes after the last
@@ -378,33 +414,9 @@ fn provider_lanes(record: &ProviderRecord, config: &RenderConfig) -> [Option<Lan
     let extras: Vec<&NamedWindow> = usage
         .extra_rate_windows
         .iter()
-        .filter(|extra| {
-            extra
-                .window
-                .as_ref()
-                .is_some_and(|window| window.used_percent.is_some())
-        })
+        .filter(|extra| measured_extra(extra))
         .collect();
-
-    let extra_keys: Vec<(Option<i64>, Option<&str>)> = extras
-        .iter()
-        .map(|extra| {
-            let window = extra.window.as_ref().expect("extras keep their window");
-            (window.window_minutes(), window.resets_at.as_deref())
-        })
-        .collect();
-    let unmatched = slots.iter().flatten().any(|window| {
-        let key = (window.window_minutes(), window.resets_at.as_deref());
-        !extra_keys.contains(&key)
-    });
-    // Model-pool providers only (see the doc comment). Require the extras to
-    // carry more pools than the positional view exposes (mirror of
-    // render.rs::pooled_auto).
-    let present_positional = slots.iter().flatten().count();
-    let pooled = extras_are_model_pools(&record.provider)
-        && !extras.is_empty()
-        && !unmatched
-        && extras.len() > present_positional;
+    let pooled = extras_replace_slots(&record.provider, &slots, &usage.extra_rate_windows);
 
     let mut lanes: [Option<Lane>; LANE_COUNT] = [None, None, None, None];
     if pooled {

@@ -1306,6 +1306,60 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_provider_windows_are_its_pools_not_their_mirrors() {
+        // Its primary/secondary mirror the Gemini and Claude + GPT weeklies;
+        // the SketchyBar rows draw the four pools only, and so must the rows
+        // that read `presentation.providers`.
+        let source = source(
+            serde_json::from_str(include_str!(
+                "../../../test/fixtures/codexbar-antigravity-quad.json"
+            ))
+            .expect("fixture"),
+        );
+        let pooled = state(&source, &config(), &settings());
+        let antigravity = &pooled["presentation"]["providers"][0];
+        let slots: Vec<_> = antigravity["windows"]
+            .as_array()
+            .expect("windows")
+            .iter()
+            .map(|window| window["slot"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(slots, vec!["extra:1", "extra:2", "extra:3", "extra:4"]);
+        assert_eq!(
+            antigravity["worstWindow"], "extra:2",
+            "the empty Gemini Weekly pool is still the worst window"
+        );
+
+        // A provider whose extras are separate limits keeps its slots.
+        let codex = self::source(json!([{
+            "provider": "codex",
+            "usage": {
+                "primary": {"usedPercent": 40, "resetsAt": "2099-01-01T03:00:00Z", "windowMinutes": 300},
+                "secondary": {"usedPercent": 20, "resetsAt": "2099-01-07T00:00:00Z", "windowMinutes": 10080},
+                "extraRateWindows": [
+                    {"id": "spark", "title": "Spark",
+                     "window": {"usedPercent": 10, "resetsAt": "2099-01-07T00:00:00Z", "windowMinutes": 10080}},
+                    {"id": "spark-5h", "title": "Spark 5h",
+                     "window": {"usedPercent": 5, "resetsAt": "2099-01-01T03:00:00Z", "windowMinutes": 300}},
+                    {"id": "other", "title": "Other",
+                     "window": {"usedPercent": 5, "resetsAt": "2099-01-02T00:00:00Z", "windowMinutes": 1440}}
+                ]
+            }
+        }]));
+        let state = state(&codex, &config(), &settings());
+        let slots: Vec<_> = state["presentation"]["providers"][0]["windows"]
+            .as_array()
+            .expect("windows")
+            .iter()
+            .map(|window| window["slot"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            slots,
+            vec!["primary", "secondary", "extra:1", "extra:2", "extra:3"]
+        );
+    }
+
+    #[test]
     fn stale_rings_keep_their_band_and_drop_pace() {
         let payload: Value = serde_json::from_str(include_str!(
             "../../../test/fixtures/codexbar-antigravity-quad.json"
