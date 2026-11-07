@@ -2,7 +2,7 @@
 
 `showy-quota` has two integration families:
 
-1. **Shell integrations for host bars.** tmux and the advanced zjstatus path use the existing shell data plane plus a shared native terminal-strip renderer; SketchyBar keeps its native shell row/icon renderer.
+1. **Shell integrations for host bars.** tmux and the advanced zjstatus path use the existing shell data plane plus a shared native terminal-strip renderer; SketchyBar keeps its native shell row/icon renderer; Waybar and Polybar reuse the same data plane with their own transports (one JSON object per tick, one formatted line per tick).
 2. **Standalone Zellij plugin.** Zellij's recommended path is a Rust/WASM plugin that fetches CodexBar serve directly and renders the same ANSI-styled terminal strip in-process.
 
 ```text
@@ -30,8 +30,37 @@ bin/showy-quota-fetch  ← shared cache envelope + flock + atomic publish
         ├──► bin/showy-quota-state                 (stable provider/layout state JSON)
         ├──► adapters/sketchybar/plugins/showy_quota.sh    (native SketchyBar rows + icons)
         ├──► bin/showy-quota-tmux-bar             (thin driver → native tmux #[…] renderer)
-        └──► bin/showy-quota-zellij-bar           (thin driver → native ANSI renderer for advanced zjstatus)
+        ├──► bin/showy-quota-zellij-bar           (thin driver → native ANSI renderer for advanced zjstatus)
+        ├──► bin/showy-quota-waybar               (thin driver → native Waybar JSON renderer)
+        └──► bin/showy-quota-polybar              (thin driver → native Polybar %{…} renderer)
 ```
+
+## Desktop bar surfaces
+
+Waybar and Polybar own one line of a desktop panel and theme themselves, so
+they take the renderer's structured band rather than its ANSI cells. Both read
+the same filtered provider metrics (`metrics::provider_metrics`), pick each
+provider's worst window with the same `template::worst_window` the prompt and
+the plain-text templates use, and expand the same template vocabulary. The
+difference is only how the band leaves the renderer:
+
+- **Waybar** (`--emit waybar`) emits `{"text","tooltip","percentage","class"}`.
+  `class` is a list: the `good`/`warn`/`bad`/`unknown` band, plus `stale` and
+  `degraded` when they apply, because freshness is orthogonal to severity. The
+  user's own stylesheet owns the colors, so `SHOWY_QUOTA_PALETTE_*` is not
+  consulted. Waybar renders the label and tooltip as Pango markup, so both are
+  escaped.
+- **Polybar** (`--emit polybar`) emits one line with a `%{F#rrggbb}` per
+  provider taken from the shared palette, and wraps the line in one `%{A1}`
+  left-click action.
+
+Clicks on both resolve through `linux_bar::click_action`, which shares
+SketchyBar's `status_opens_page` rule — a provider incident opens its status
+page only through the `status_url_is_openable` guard, anything else runs
+`SHOWY_QUOTA_LINUX_CLICK` through the same `click_command_is_safe` guard — with
+a configurable opener because Linux has no `open(1)`. Waybar binds `on-click`
+to `showy-quota-waybar --click`, which re-resolves the action against the
+current snapshot (`--emit click`) instead of freezing it in the panel config.
 
 ## Shell cache contract
 
@@ -311,7 +340,7 @@ Go is not used because the Zellij plugin API is Rust-first. TinyGo/community bin
 
 CodexBar's JSON `provider` field is the canonical id and matches the filename of its bundled SVG (`ProviderIcon-<id>.svg`). The SketchyBar plugin uses these one-to-one — no remapping table.
 
-`share/providers.tsv` holds the stable two-letter sigils, default display ranks, and optional SketchyBar app-font icon names. Shell reads it once with bash builtins; Rust embeds it in the core. Add or change a provider's display identity there, not in each renderer. Unknown CodexBar providers retain the first-two-letters sigil fallback. CodexBar still owns discovery, live status, and SVG icons.
+`share/providers.tsv` holds the stable two-letter sigils, default display ranks, and optional SketchyBar app-font icon names. Shell reads the sigils and ranks once with bash builtins; Rust embeds the whole registry in the core and alone decides SketchyBar logos (rows icon and ring centre). Add or change a provider's display identity there, not in each renderer. Unknown CodexBar providers retain the first-two-letters sigil fallback. CodexBar still owns discovery, live status, and SVG icons.
 
 Provider render order is deterministic. `SHOWY_QUOTA_PROVIDERS` / plugin `providers`, when set, is both an allow-list and render order. Otherwise `SHOWY_QUOTA_PROVIDER_ORDER` / plugin `provider_order` ranks providers without filtering them; missing providers are skipped, and unlisted providers render after ranked providers sorted by id. The default rank comes from `share/providers.tsv` and remains `codex,claude,copilot,opencode,gemini`.
 

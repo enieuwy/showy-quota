@@ -1,0 +1,31 @@
+// showy-quota — Waybar custom module.
+//
+// Merge this object into ~/.config/waybar/config.jsonc and add
+// "custom/showy-quota" to one of the "modules-*" arrays. See docs/waybar.md.
+//
+// Replace REPLACE_ME with your install prefix. Waybar inherits the PATH of the
+// session that started it, which on Sway/Hyprland typically does NOT include
+// ~/.local/bin, so use an absolute path.
+{
+  "custom/showy-quota": {
+    // return-type json makes Waybar read {text, tooltip, percentage, class}.
+    "return-type": "json",
+    "exec": "/home/REPLACE_ME/.local/bin/showy-quota-waybar",
+    // The driver serves the shared cache and refreshes behind the bar, so this
+    // interval only decides how often the panel repaints. Keep it at or below
+    // SHOWY_QUOTA_REFRESH_SECONDS (default 120) and let the cache do the rest.
+    "interval": 30,
+    // {} is the script's "text"; drop {percentage} unless you want the number
+    // twice, since the default template already prints the worst window.
+    "format": "{}",
+    // Click resolves against the live snapshot: a provider incident opens its
+    // status page, otherwise SHOWY_QUOTA_LINUX_CLICK runs. Unset by default,
+    // so a plain click does nothing until you set that knob.
+    "on-click": "/home/REPLACE_ME/.local/bin/showy-quota-waybar --click",
+    // `showy-quota refresh` nudges SketchyBar, tmux and the Zellij feeder, not
+    // Waybar. With this set, `pkill -RTMIN+8 waybar` repaints the module at
+    // once instead of waiting out the interval.
+    "signal": 8,
+    "tooltip": true
+  }
+}

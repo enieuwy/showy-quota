@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
-use crate::codexbar::{is_errored, is_renderable, NamedWindow, ProviderRecord, Usage, UsageWindow};
+use crate::codexbar::{
+    extras_are_model_pools, is_errored, is_renderable, NamedWindow, ProviderRecord, Usage,
+    UsageWindow,
+};
 use crate::config::RenderConfig;
 use crate::palette::{hex_to_rgb, normalized_hex, Severity};
 use crate::reset::{minutes_until, reset_clock, reset_epoch};
@@ -2333,7 +2336,7 @@ fn extra_contains(extras: &[NamedWindow], slot: &UsageWindow) -> bool {
 }
 
 /// First alphanumeric of a title, uppercased, as the per-family tag.
-fn family_label(title: Option<&str>) -> char {
+pub(crate) fn family_label(title: Option<&str>) -> char {
     title
         .and_then(|title| title.chars().find(|c| c.is_alphanumeric()))
         .map(|c| c.to_ascii_uppercase())
@@ -2436,7 +2439,7 @@ pub(crate) fn extra_families<'a>(
     for (index, extra) in extras.iter().enumerate() {
         let title = extra.title.as_deref().map(family_stem).unwrap_or_default();
         let id = extra.id.as_deref().map(family_stem).unwrap_or_default();
-        let (key, title) = if provider == "antigravity" {
+        let (key, title) = if extras_are_model_pools(provider) {
             if [extra.id.as_deref(), extra.title.as_deref()]
                 .into_iter()
                 .flatten()

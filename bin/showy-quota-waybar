@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# showy-quota — Waybar custom-module driver.
+#
+# Reads cached CodexBar JSON via showy-quota-fetch and delegates rendering to
+# showy-quota-render, exactly like the tmux and Zellij drivers. The difference
+# is the transport: Waybar reads one JSON object per tick
+# ({"text","tooltip","percentage","class"}) and themes the module from the
+# `class` entries, so the severity band travels as CSS instead of ANSI.
+#
+# Pass `--json <path|->` to render supplied JSON without fetching, stale
+# markers, or degraded-source markers. Pass `--click` to run the module's
+# left-click action (a provider incident opens its status page; otherwise
+# SHOWY_QUOTA_LINUX_CLICK runs) — that is what adapters/waybar/module.jsonc
+# binds `on-click` to, so the action can follow the live snapshot.
+#
+# It never hard-fails: Waybar hides a module whose script exits non-zero or
+# prints no JSON, so every failure path still prints one valid object.
+#
+# See docs/waybar.md.
+
+set -euo pipefail
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+while [[ -L "${SCRIPT_PATH}" ]]; do
+    link=$(readlink "${SCRIPT_PATH}")
+    if [[ "${link}" == /* ]]; then
+        SCRIPT_PATH="${link}"
+    else
+        SCRIPT_PATH="$(cd -- "$(dirname -- "${SCRIPT_PATH}")" && pwd -P)/${link}"
+    fi
+done
+SCRIPT_DIR="$(cd -- "$(dirname -- "${SCRIPT_PATH}")" && pwd -P)"
+REPO_ROOT="$(cd -- "${SCRIPT_DIR}/.." && pwd -P)"
+# shellcheck disable=SC1091
+. "${REPO_ROOT}/lib/common.sh"
+
+FETCH="${SHOWY_QUOTA_FETCH_BIN:-${SCRIPT_DIR}/showy-quota-fetch}"
+FETCH="$(showy_quota_valid_bin "${FETCH}")" || FETCH="${SCRIPT_DIR}/showy-quota-fetch"
+
+json_input="${SHOWY_QUOTA_FIXTURE:-}"
+emit=waybar
+while (($#)); do
+    case "$1" in
+        --json|--fixture)
+            shift
+            [[ $# -gt 0 ]] || showy_quota_die "--json requires path or -"
+            json_input="$1"
+            ;;
+        --click)
+            emit=click
+            ;;
+        -h|--help)
+            printf '%s\n' \
+                'Usage: showy-quota-waybar [--json <path|->] [--click]' \
+                '' \
+                'Prints one Waybar custom-module JSON object.' \
+                '--click runs the module left-click action instead.'
+            exit 0
+            ;;
+        *) showy_quota_die "unknown argument: $1" ;;
+    esac
+    shift
+done
+
+# Never-break fallback: one valid Waybar object, success exit. `unknown` is the
+# same band the renderer reports when no provider has a renderable window, so a
+# stylesheet needs no extra rule for a broken install. Callers pass a plain
+# literal reason; nothing here interpolates payload or config text into JSON.
+print_unknown() {
+    printf '{"text":"AI ?","tooltip":"%s","percentage":0,"class":["unknown"]}\n' "$1"
+}
+
+if ! RENDER_BIN="$(showy_quota_resolve_render_bin "${SCRIPT_DIR}" "${REPO_ROOT}")"; then
+    if [[ "${emit}" == waybar ]]; then
+        print_unknown 'showy-quota-render not found; run make render-bin'
+    fi
+    printf 'showy-quota-render not found; run make render-bin\n' >&2
+    exit 0
+fi
+
+showy_quota_export_config
+
+if [[ -n "${json_input}" ]]; then
+    json_source="${json_input}"
+    if [[ "${json_input}" == "-" ]]; then
+        json_input="$(mktemp "${TMPDIR:-/tmp}/showy-quota-json.XXXXXX")"
+        trap 'rm -f -- "${json_input}"' EXIT
+        cat > "${json_input}"
+    fi
+    [[ -f "${json_input}" ]] || showy_quota_die "JSON input is not a regular file: ${json_source}"
+    showy_quota_json_valid "${json_input}" || showy_quota_die "JSON input is not valid quota data: ${json_source}"
+fi
+
+# `--click` resolves the action against the current snapshot without
+# refreshing: a click must act on what the user is looking at, and must not
+# block the panel on a fetch.
+if [[ "${emit}" == click ]]; then
+    if [[ -n "${json_input}" ]]; then
+        action=$("${RENDER_BIN}" --emit click --json "${json_input}" 2>/dev/null) || action=""
+    else
+        action=$("${RENDER_BIN}" --emit click --from-cache 2>/dev/null) || action=""
+    fi
+    [[ -n "${action}" ]] || exit 0
+    # The renderer only returns a command that passed its own click guard
+    # (no shell metacharacters, no control bytes) with any status URL already
+    # single-quoted, so this eval cannot grow a second command.
+    eval "${action}"
+    exit 0
+fi
+
+if [[ -n "${json_input}" ]]; then
+    "${RENDER_BIN}" --emit waybar --json "${json_input}"
+    exit 0
+fi
+
+# Cache first: a usable cache renders at once and refreshes in the
+# background when due. Only a missing or unusable cache waits for a fetch.
+if out=$("${RENDER_BIN}" --emit waybar --from-cache 2>/dev/null); then
+    showy_quota_refresh_in_background_if_due "${FETCH}" "${out}"
+else
+    "${FETCH}" >/dev/null 2>&1 || true
+    if ! out=$("${RENDER_BIN}" --emit waybar --from-cache 2>/dev/null); then
+        # Either there is no usable cache yet, or the renderer refused the
+        # configured template. Name the command that prints the real reason.
+        print_unknown 'showy-quota rendered nothing; run showy-quota-render --emit waybar --from-cache'
+        exit 0
+    fi
+fi
+printf '%s\n' "${out}"

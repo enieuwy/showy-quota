@@ -95,6 +95,23 @@ pub struct RenderConfig {
     pub mono_markers: Vec<String>,
     pub cap_left: String,
     pub cap_right: String,
+
+    /// Waybar and Polybar text templates plus their provider separators. Both
+    /// bars own one line of a desktop panel, so they share the strip's
+    /// template vocabulary rather than its block-mosaic body.
+    pub waybar_format: String,
+    pub waybar_separator: String,
+    pub polybar_format: String,
+    pub polybar_separator: String,
+    /// Click action for the Linux desktop bars, and the opener they use for a
+    /// provider status page. `open(1)` is macOS-only, so the SketchyBar click
+    /// defaults cannot be shared.
+    pub linux_click: String,
+    pub linux_open: String,
+    /// `provider.id` entries (trailing `*` = id prefix) naming the
+    /// `extraRateWindows` the SketchyBar bodies draw beside the positional
+    /// windows. Empty: positional windows only. See [`Self::selected_extras`].
+    pub sketchybar_extra_windows: Vec<String>,
 }
 
 include!("config_generated.rs");
@@ -208,74 +225,134 @@ impl RenderConfig {
         self.window_enabled(slot, minutes)
     }
 
+    /// The `extraRateWindows` of `provider` that `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS`
+    /// selects, in setting order (the order decides which ones fit), each at
+    /// most once. Selection is by id alone: CodexBar's extras are additional
+    /// limits (model sub-limits, other plans, overage), never copies of the
+    /// positional slots, so no window/reset comparison is involved and reset
+    /// jitter cannot change the result. An extra whose window a visibility
+    /// filter removed, or that carries no `usedPercent`, is not drawn.
+    pub fn selected_extras<'a>(
+        &self,
+        provider: &str,
+        extras: &'a [crate::codexbar::NamedWindow],
+    ) -> Vec<&'a crate::codexbar::NamedWindow> {
+        let mut selected: Vec<&'a crate::codexbar::NamedWindow> = Vec::new();
+        for entry in &self.sketchybar_extra_windows {
+            let Some(pattern) = entry
+                .trim()
+                .strip_prefix(provider)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .filter(|pattern| !pattern.is_empty())
+            else {
+                continue;
+            };
+            let matches = |id: &str| match pattern.strip_suffix('*') {
+                Some(prefix) => id.starts_with(prefix),
+                None => id == pattern,
+            };
+            for extra in extras {
+                let measured = extra
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| window.used_percent.is_some());
+                if measured
+                    && extra.id.as_deref().is_some_and(matches)
+                    && !selected.iter().any(|seen| std::ptr::eq(*seen, extra))
+                {
+                    selected.push(extra);
+                }
+            }
+        }
+        selected
+    }
+
     /// Apply visibility before any layout, countdown, marker or severity decision.
     pub(crate) fn filter_windows(&self, records: &mut Vec<crate::codexbar::ProviderRecord>) {
-        if self.window_mode == "all"
+        if self.shows_every_window() {
+            return;
+        }
+        records.retain_mut(|record| self.keep_selected_windows(record));
+    }
+
+    /// [`Self::filter_windows`] for one record: false when the record drops.
+    pub(crate) fn filter_record_windows(
+        &self,
+        record: &mut crate::codexbar::ProviderRecord,
+    ) -> bool {
+        self.shows_every_window() || self.keep_selected_windows(record)
+    }
+
+    fn shows_every_window(&self) -> bool {
+        self.window_mode == "all"
             && ["primary", "secondary", "tertiary"].iter().all(|slot| {
                 self.windows
                     .iter()
                     .any(|value| value == slot || value == "all")
             })
-        {
-            return;
+    }
+
+    fn keep_selected_windows(&self, record: &mut crate::codexbar::ProviderRecord) -> bool {
+        let originally_renderable = crate::codexbar::is_renderable(record);
+        if crate::codexbar::is_errored(record) {
+            return true;
         }
-        records.retain_mut(|record| {
-            let originally_renderable = crate::codexbar::is_renderable(record);
-            if crate::codexbar::is_errored(record) {
-                return true;
+        let Some(usage) = record.usage.as_mut() else {
+            return true;
+        };
+        for (slot, window) in [
+            ("primary", &mut usage.primary),
+            ("secondary", &mut usage.secondary),
+            ("tertiary", &mut usage.tertiary),
+        ] {
+            if !self.window_enabled(slot, window.as_ref().and_then(|w| w.window_minutes())) {
+                *window = None;
             }
-            let Some(usage) = record.usage.as_mut() else {
-                return true;
+        }
+        // Keep each family's identity before hiding its horizons. Removing
+        // the named entry would renumber pools and merge adjacent families.
+        for named in &mut usage.extra_rate_windows {
+            let minutes = named.window.as_ref().and_then(|w| w.window_minutes());
+            let slot = if minutes.is_some_and(|m| m >= self.dim_window_minutes) {
+                "secondary"
+            } else {
+                "primary"
             };
-            for (slot, window) in [
-                ("primary", &mut usage.primary),
-                ("secondary", &mut usage.secondary),
-                ("tertiary", &mut usage.tertiary),
-            ] {
-                if !self.window_enabled(slot, window.as_ref().and_then(|w| w.window_minutes())) {
-                    *window = None;
-                }
+            if !self.window_enabled(slot, minutes) {
+                named.window = None;
             }
-            // Keep each family's identity before hiding its horizons. Removing
-            // the named entry would renumber pools and merge adjacent families.
-            for named in &mut usage.extra_rate_windows {
-                let minutes = named.window.as_ref().and_then(|w| w.window_minutes());
-                if !self.extra_window_enabled(minutes) {
-                    named.window = None;
-                }
-            }
-            // Preserve a renderable provider whose selected horizon exists only
-            // in a pool. Do not make an originally extras-only payload renderable.
-            if originally_renderable
-                && usage.primary.is_none()
-                && usage.secondary.is_none()
-                && usage.tertiary.is_none()
+        }
+        // Preserve a renderable provider whose selected horizon exists only
+        // in a pool. Do not make an originally extras-only payload renderable.
+        if originally_renderable
+            && usage.primary.is_none()
+            && usage.secondary.is_none()
+            && usage.tertiary.is_none()
+        {
+            if let Some(window) = usage
+                .extra_rate_windows
+                .iter()
+                .filter(|named| named.usage_known != Some(false))
+                .filter_map(|named| named.window.as_ref())
+                .find(|window| window.used_percent.is_some_and(f64::is_finite))
             {
-                if let Some(window) = usage
-                    .extra_rate_windows
-                    .iter()
-                    .filter(|named| named.usage_known != Some(false))
-                    .filter_map(|named| named.window.as_ref())
-                    .find(|window| window.used_percent.is_some_and(f64::is_finite))
+                if window
+                    .window_minutes()
+                    .is_some_and(|m| m >= self.dim_window_minutes)
                 {
-                    if window
-                        .window_minutes()
-                        .is_some_and(|m| m >= self.dim_window_minutes)
-                    {
-                        usage.secondary = Some(window.clone());
-                    } else {
-                        usage.primary = Some(window.clone());
-                    }
+                    usage.secondary = Some(window.clone());
+                } else {
+                    usage.primary = Some(window.clone());
                 }
             }
-            usage.primary.is_some()
-                || usage.secondary.is_some()
-                || usage.tertiary.is_some()
-                || usage
-                    .extra_rate_windows
-                    .iter()
-                    .any(|named| named.window.is_some())
-        });
+        }
+        usage.primary.is_some()
+            || usage.secondary.is_some()
+            || usage.tertiary.is_some()
+            || usage
+                .extra_rate_windows
+                .iter()
+                .any(|named| named.window.is_some())
     }
 
     pub(crate) fn window_policy(

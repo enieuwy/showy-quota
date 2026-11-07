@@ -1167,6 +1167,27 @@
       "example": "rows"
     },
     {
+      "key": "SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS",
+      "kdl": null,
+      "type": "csv",
+      "default": "",
+      "scope": [
+        "shell",
+        "native"
+      ],
+      "description": "Extra CodexBar windows SketchyBar also draws, as provider.id entries; a trailing * matches an id prefix. Empty draws only the primary/secondary/tertiary windows.",
+      "shell": {
+        "operator": ":=",
+        "default": ""
+      },
+      "rust": {
+        "field": "sketchybar_extra_windows",
+        "type": "Vec<String>",
+        "default": []
+      },
+      "example": "claude.claude-weekly-scoped-*,cursor.cursor-grok-bot"
+    },
+    {
       "key": "SHOWY_QUOTA_SKETCHYBAR_POPUP",
       "kdl": "sketchybar_popup",
       "type": "string",
@@ -2065,6 +2086,102 @@
       },
       "type": "glyph",
       "example": ""
+    },
+    {
+      "key": "SHOWY_QUOTA_WAYBAR_FORMAT",
+      "kdl": null,
+      "type": "string",
+      "default": "{sigil} {used}%",
+      "scope": [
+        "native"
+      ],
+      "description": "Waybar text template, expanded once per provider.",
+      "rust": {
+        "field": "waybar_format",
+        "type": "String",
+        "default": "{sigil} {used}%"
+      },
+      "example": "{sigil} {used}% {countdown}"
+    },
+    {
+      "key": "SHOWY_QUOTA_WAYBAR_SEPARATOR",
+      "kdl": null,
+      "type": "string",
+      "default": "  ",
+      "scope": [
+        "native"
+      ],
+      "description": "Separator between providers in the Waybar text.",
+      "rust": {
+        "field": "waybar_separator",
+        "type": "String",
+        "default": "  "
+      },
+      "example": " | "
+    },
+    {
+      "key": "SHOWY_QUOTA_POLYBAR_FORMAT",
+      "kdl": null,
+      "type": "string",
+      "default": "{sigil} {used}%",
+      "scope": [
+        "native"
+      ],
+      "description": "Polybar text template, expanded once per provider.",
+      "rust": {
+        "field": "polybar_format",
+        "type": "String",
+        "default": "{sigil} {used}%"
+      },
+      "example": "{sigil} {used}% {countdown}"
+    },
+    {
+      "key": "SHOWY_QUOTA_POLYBAR_SEPARATOR",
+      "kdl": null,
+      "type": "string",
+      "default": "  ",
+      "scope": [
+        "native"
+      ],
+      "description": "Separator between providers in the Polybar line.",
+      "rust": {
+        "field": "polybar_separator",
+        "type": "String",
+        "default": "  "
+      },
+      "example": " | "
+    },
+    {
+      "key": "SHOWY_QUOTA_LINUX_CLICK",
+      "kdl": null,
+      "type": "string",
+      "default": "",
+      "scope": [
+        "native"
+      ],
+      "description": "Default click action for the Waybar and Polybar adapters.",
+      "rust": {
+        "field": "linux_click",
+        "type": "String",
+        "default": ""
+      },
+      "example": "xdg-open https://chatgpt.com/codex/settings/usage"
+    },
+    {
+      "key": "SHOWY_QUOTA_LINUX_OPEN",
+      "kdl": null,
+      "type": "string",
+      "default": "xdg-open",
+      "scope": [
+        "native"
+      ],
+      "description": "Opener the Waybar and Polybar adapters use for a provider status URL.",
+      "rust": {
+        "field": "linux_open",
+        "type": "String",
+        "default": "xdg-open"
+      },
+      "example": "gio open"
     },
     {
       "key": "SHOWY_QUOTA_RENDER_BIN",

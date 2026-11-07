@@ -184,16 +184,19 @@ fn push_payload_text(output: &mut String, value: &str) {
     }
 }
 
-struct Candidate<'a> {
-    provider: &'a str,
-    window: &'a str,
-    used: i32,
-    remaining: i32,
-    minutes: Option<i64>,
-    severity: crate::palette::Severity,
+pub(crate) struct Candidate<'a> {
+    pub(crate) provider: &'a str,
+    pub(crate) window: &'a str,
+    pub(crate) used: i32,
+    pub(crate) remaining: i32,
+    pub(crate) minutes: Option<i64>,
+    pub(crate) severity: crate::palette::Severity,
 }
 
-fn worst_window(metric: &ProviderMetric) -> Option<Candidate<'_>> {
+/// The window a surface reports for one provider: the lowest remaining
+/// percentage across its positional and measured extra windows. Shared so the
+/// desktop bars pick the same window the strip templates and the prompt pick.
+pub(crate) fn worst_window(metric: &ProviderMetric) -> Option<Candidate<'_>> {
     let mut selected: Option<Candidate<'_>> = None;
     for (name, window) in [
         ("primary", metric.windows.primary.as_ref()),

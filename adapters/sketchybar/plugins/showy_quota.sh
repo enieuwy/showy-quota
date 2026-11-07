@@ -527,8 +527,25 @@ queue_bracket() {
                    background.height=0
                    padding_left=4
                    padding_right=4
-                   click_script="${CLICK}"
-               --remove showy_quota.stale
+                   click_script="${CLICK}")
+    queue_status_items
+
+    while IFS= read -r pid; do
+        [[ -n "${pid}" ]] || continue
+        for role in "${PROVIDER_ITEM_ROLES[@]}"; do
+            members+=("showy_quota.${pid}.${role}")
+        done
+    done <<< "${providers}"
+    (( ${#members[@]} > 0 )) || return 0
+
+    members+=(showy_quota.overflow showy_quota.stale showy_quota.degraded)
+    queue_pill_bracket "${members[@]}"
+}
+
+# The stale and degraded end marks, both bodies. The frame sets their label
+# and colour every tick; this is only their declaration.
+queue_status_items() {
+    SB_QUEUE+=(--remove showy_quota.stale
                --add item showy_quota.stale left
                --set showy_quota.stale
                    drawing=off
@@ -552,17 +569,11 @@ queue_bracket() {
                    padding_left=2
                    padding_right=4
                    click_script="${CLICK}")
+}
 
-    while IFS= read -r pid; do
-        [[ -n "${pid}" ]] || continue
-        for role in "${PROVIDER_ITEM_ROLES[@]}"; do
-            members+=("showy_quota.${pid}.${role}")
-        done
-    done <<< "${providers}"
-    (( ${#members[@]} > 0 )) || return 0
-
-    members+=(showy_quota.overflow showy_quota.stale showy_quota.degraded)
-    SB_QUEUE+=(--add bracket showy_quota_bracket "${members[@]}"
+# The pill behind the strip: one bracket over the items named in $@.
+queue_pill_bracket() {
+    SB_QUEUE+=(--add bracket showy_quota_bracket "$@"
                --set showy_quota_bracket
                    background.color="${SHOWY_QUOTA_SKETCHYBAR_PILL_COLOR}"
                    background.corner_radius="${SHOWY_QUOTA_SKETCHYBAR_PILL_RADIUS}"
@@ -716,38 +727,6 @@ resolve_effective_body() {
     fi
 }
 
-# Logo for a ring unit's provider: the app-font glyph centred in the ring
-# (pad 5 at 12 pt, mirroring the renderer's app_font_pad), the measured SF
-# Pro glyphs for Muse / Command Code, else the provider sigil.
-ring_logo_for_provider() {
-    local pid="$1"
-    RING_LOGO_GLYPH=""
-    RING_LOGO_FONT="SF Pro:Bold:12.0"
-    RING_LOGO_PAD=0
-    RING_LOGO_Y=0
-    case "${pid}" in
-        muse)
-            RING_LOGO_GLYPH="∞"
-            RING_LOGO_FONT="SF Pro:Bold:13.0"
-            RING_LOGO_Y=1
-            return 0
-            ;;
-        commandcode)
-            RING_LOGO_GLYPH="⌘"
-            RING_LOGO_FONT="SF Pro:Bold:11.0"
-            RING_LOGO_PAD=1
-            return 0
-            ;;
-    esac
-    if [[ -n "${SHOWY_QUOTA_PROVIDER_FONT_ICONS[${pid}]:-}" ]]; then
-        RING_LOGO_GLYPH="${SHOWY_QUOTA_PROVIDER_FONT_ICONS[${pid}]}"
-        RING_LOGO_FONT="sketchybar-app-font:Regular:12.0"
-        RING_LOGO_PAD=5
-    else
-        RING_LOGO_GLYPH="$(showy_quota_provider_sigil "${pid}")"
-    fi
-}
-
 # Subscribe one unit item to the events of the popup mode
 # (SHOWY_QUOTA_SKETCHYBAR_POPUP): `click` wants only the click, so moving the
 # pointer over the strip starts no process; `hover` wants entry and exit;
@@ -787,16 +766,10 @@ queue_ring_unit_removal() {
 # creates the mouse tracking area while the item draws, so a subscription
 # from a later call gets no events until the item redraws.
 queue_ring_unit_declaration() {
-    local unit="$1" pid="$2"
+    local unit="$1"
     local base="showy_quota.${unit}" ring="showy_quota.${unit}.ring"
     local hover_script role item
     queue_ring_unit_removal "${unit}"
-    ring_logo_for_provider "${pid}"
-    # Pool units share the marker with their letter badge: 1.5 pt left of
-    # centre, mirroring the renderer's app_pad - 3.
-    if [[ "${unit}" != "${pid}" ]]; then
-        RING_LOGO_PAD=$(( RING_LOGO_PAD > 3 ? RING_LOGO_PAD - 3 : 0 ))
-    fi
     load_host_settings
     # The fork runs `script` via `sh -c`, so each word is single-quoted the
     # way the renderer quotes item names inside click scripts
@@ -804,7 +777,8 @@ queue_ring_unit_declaration() {
     # stay one word.
     hover_script="'${HOVER_SCRIPT//\'/\'\\\'\'}' '${ring}'"
     [[ "${SHOWY_QUOTA_SKETCHYBAR_POPUP}" == "off" ]] && hover_script=""
-    local text_argb="0xff${ICON_TEXT_HEX}"
+    # The logo (ring.marker) is per-tick frame data: the renderer picks it
+    # exactly as it picks the rows' icon (resolve_icon in sketchybar_frame.rs).
     local track="${TRACK_ARGB}"
     SB_QUEUE+=(--add ring "${ring}" left "${RING_DIAMETER}"
                --set "${ring}"
@@ -818,14 +792,6 @@ queue_ring_unit_declaration() {
                    y_offset=0
                    ring.line_width=3
                    ring.cap=round
-                   ring.marker="${RING_LOGO_GLYPH}"
-                   ring.marker.drawing=on
-                   ring.marker.position=center
-                   ring.marker.font="${RING_LOGO_FONT}"
-                   ring.marker.color="${text_argb}"
-                   ring.marker.padding_left="${RING_LOGO_PAD}"
-                   ring.marker.padding_right=0
-                   ring.marker.y_offset="${RING_LOGO_Y}"
                    popup.align=left
                    popup.y_offset=4
                    popup.height=20
@@ -849,7 +815,6 @@ queue_ring_unit_declaration() {
                    y_offset=0
                    ring.track_color=0x00000000
                    ring.cap=butt
-                   ring.line_width=5
                    ring.marker.drawing=off
                    click_script="${CLICK}"
                    script="${hover_script}")
@@ -947,48 +912,30 @@ queue_ring_spacer() {
 
 # The pill edges, the gaps, and the bracket over one ring strip. Stale and
 # degraded keep their rows-body names and behaviour; overflow has no ring use.
+# Args: $1 = the frame's `unit=provider` pairs, one per line. Units of one
+# provider (model pools) sit RING_POOL_GAP apart, providers RING_PROVIDER_GAP.
 queue_ring_bracket() {
-    local units_list="$1" unit role
+    local units_list="$1" pair unit provider prev_provider="" role
     local -a members=()
     SB_QUEUE+=(--remove showy_quota_bracket
                --remove showy_quota.overflow
                --remove showy_quota.edge.a
-               --remove showy_quota.edge.z
-               --remove showy_quota.stale
-               --add item showy_quota.stale left
-               --set showy_quota.stale
-                   drawing=off
-                   label="${SHOWY_QUOTA_STALE_GLYPH}"
-                   label.color="${COUNTDOWN_WARN_ARGB}"
-                   icon.drawing=off
-                   background.color=0x00000000
-                   background.height=0
-                   padding_left=4
-                   padding_right=2
-                   click_script="${CLICK}"
-               --remove showy_quota.degraded
-               --add item showy_quota.degraded left
-               --set showy_quota.degraded
-                   drawing=off
-                   label="${SHOWY_QUOTA_DEGRADED_CLI_GLYPH}"
-                   label.color="${COUNTDOWN_WARN_ARGB}"
-                   icon.drawing=off
-                   background.color=0x00000000
-                   background.height=0
-                   padding_left=2
-                   padding_right=4
-                   click_script="${CLICK}")
+               --remove showy_quota.edge.z)
+    queue_status_items
     local first=1
-    while IFS= read -r unit; do
+    while IFS= read -r pair; do
+        unit="${pair%%=*}"
+        provider="${pair#*=}"
         [[ -n "${unit}" ]] || continue
         if (( first )); then
             first=0
         else
             local gap_width="$(( RING_PROVIDER_GAP - RING_BADGE_ROOM ))"
-            [[ "${unit}" == "antigravity.c" ]] && gap_width="$(( RING_POOL_GAP - RING_BADGE_ROOM ))"
+            [[ "${provider}" == "${prev_provider}" ]] && gap_width="$(( RING_POOL_GAP - RING_BADGE_ROOM ))"
             queue_ring_spacer "showy_quota.gap.${unit}" "${gap_width}"
             members+=("showy_quota.gap.${unit}")
         fi
+        prev_provider="${provider}"
         for role in "${RING_UNIT_ITEM_ROLES[@]}"; do
             # Popup rows live in the popup, not on the strip.
             [[ "${role}" == pop_* ]] && continue
@@ -1002,11 +949,7 @@ queue_ring_bracket() {
     # SketchyBar appends every new left item to the end of the bar, and the
     # spacers above are added after the unit items: put the strip in order.
     SB_QUEUE+=(--reorder "${members[@]}")
-    SB_QUEUE+=(--add bracket showy_quota_bracket "${members[@]}"
-               --set showy_quota_bracket
-                   background.color="${SHOWY_QUOTA_SKETCHYBAR_PILL_COLOR}"
-                   background.corner_radius="${SHOWY_QUOTA_SKETCHYBAR_PILL_RADIUS}"
-                   background.height="${SHOWY_QUOTA_SKETCHYBAR_PILL_HEIGHT}")
+    queue_pill_bracket "${members[@]}"
 }
 
 # Drop every rows-body item by name pattern, not by provider list: a saved
@@ -1424,9 +1367,9 @@ apply_notch_layout() {
 # One ring-mode tick: declare what the frame's `units` record lists
 # (`unit=provider` pairs), drop what left, and store the units as the
 # declared set. The renderer already diffed the per-tick values; the icons
-# loop below is a no-op in ring mode (no `icon` records).
+# loop below rasterizes the ring logos exactly as it does the rows' icons.
 ring_tick() {
-    local pair unit pid
+    local pair unit
     local desired_units="" desired_providers="${FRAME_PROVIDERS}"
     for pair in ${FRAME_UNITS[@]+"${FRAME_UNITS[@]}"}; do
         unit="${pair%%=*}"
@@ -1464,10 +1407,9 @@ ring_tick() {
         fi
         while IFS= read -r pair; do
             unit="${pair%%=*}"
-            pid="${pair#*=}"
-            [[ -n "${unit}" && -n "${pid}" ]] && queue_ring_unit_declaration "${unit}" "${pid}"
+            [[ -n "${unit}" ]] && queue_ring_unit_declaration "${unit}"
         done <<< "$(printf '%s\n' ${FRAME_UNITS[@]+"${FRAME_UNITS[@]}"})"
-        queue_ring_bracket "${desired_units}"
+        queue_ring_bracket "$(printf '%s\n' ${FRAME_UNITS[@]+"${FRAME_UNITS[@]}"})"
         queue_popup_closer
         if ! flush_sketchybar_queue; then
             showy_quota_log "failed to declare sketchybar ring items; retrying next tick"

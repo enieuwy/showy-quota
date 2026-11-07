@@ -21,6 +21,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   With an older binary, `pick` reports exit 2 instead of 1 for that case.
 
 ### Added
+- Native Linux status-bar integration. `bin/showy-quota-waybar` emits one
+  Waybar custom-module object (`{"text","tooltip","percentage","class"}`) whose
+  `class` list carries the existing `good`/`warn`/`bad`/`unknown` band plus
+  `stale` and `degraded`, so the module is themed from the user's own
+  stylesheet; `bin/showy-quota-polybar` emits one Polybar `custom/script` line
+  with a `%{F#rrggbb}` band per provider and one inline `%{A1}` left click.
+  Both are thin drivers over the shared `showy-quota-fetch` cache and
+  `showy-quota-render` (`--emit waybar`, `--emit polybar`, `--emit click`), and
+  both keep SketchyBar's click precedence: a provider incident opens its status
+  page through the same URL guard, anything else runs `SHOWY_QUOTA_LINUX_CLICK`
+  through the same command guard. Ships `adapters/waybar/{module.jsonc,style.css}`
+  and `adapters/polybar/module.ini`; `showy-quota preview` gains the `waybar`
+  and `polybar` surfaces. See `docs/waybar.md` and `docs/polybar.md`.
 - `showy-quota-state` carries `presentation.rings`: SketchyBar's ring strip
   units as data, from the same `ring_units` (ring and bars with band, pace
   fraction, length and resets, countdown and urgency, pool letter and name,
@@ -76,12 +89,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   SketchyBar's own notch gap (two 1pt anchors at `q`/`e`), and the split is
   re-planned on `front_app_switched`, `display_change`, `system_woke`, and a
   new `showy_quota_layout` event. Reload SketchyBar after enabling.
+- `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` (default empty) draws chosen CodexBar
+  `extraRateWindows` on the SketchyBar strip, in both bodies, as
+  `provider.id` entries; a trailing `*` matches an id prefix, so
+  `claude.claude-weekly-scoped-*` follows Claude's model-scoped weekly limit
+  when it moves to another model. Rows draw a selected window in the lanes
+  after the positional ones; the ring draws it as a bar of its provider's
+  unit with its own pace knob. It dims when the ring or a longer positional
+  window is empty, and it never dims another window. Setting order decides
+  which windows fit.
 
 ### Changed
 - **The standalone Zellij plugin now requires Zellij 0.45.1 or newer.**
   `zellij-tile` moved 0.45.0 → 0.45.1. The plugin's `wasm32-wasip1` normal
   dependency graph stays at 160 crates. `cargo audit` produces identical output
   with and without an ignore list, so `.cargo/audit.toml` still waives nothing.
+- The SketchyBar ring logo now comes from the same choice as the rows icon:
+  the `sketchybar-app-font` glyph when
+  `SHOWY_QUOTA_SKETCHYBAR_PROVIDER_ICON_MODE=font` maps one, otherwise the
+  provider's CodexBar SVG rasterized to the rows' PNG. A provider with no
+  glyph (Mistral, Muse, Command Code) used to show its two-letter sigil or a
+  hand-picked `∞`/`⌘` in the ring; it now shows its CodexBar logo. The
+  plugin no longer picks a ring logo of its own at declaration, so its
+  `ring_logo_for_provider` copy and the shell app-font map are gone. Ring and
+  rows also share one icon tint (an `unknown` incident now greys the ring
+  logo and its popup dot, as it did the rows icon), one frame diff, one
+  stale/degraded builder, one redeclare check, one payload parser, and one
+  status reader.
 - SketchyBar popup mode changes retry after a failed declaration. Click and
   global-exit handlers serialize their state changes and daemon sends, so an
   older delayed click cannot reopen a popup after the pointer leaves the bar.
@@ -135,6 +169,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - SketchyBar ring popups explain the countdown of a unit with bars as the
   bar's (`… = time until the bar resets`) and an empty lone ring as an empty
   pool; the two cases were swapped.
+- The SketchyBar ring body no longer hides a provider's own ring behind an
+  extra window. It dropped a positional window whenever an
+  `extraRateWindows` entry had the same `windowMinutes` and reset string, as
+  if the extra were a copy. Claude's "Fable only" weekly limit resets at the
+  same instant as the all-models Weekly, and CodexBar's whole-second
+  `resetsAt` lands on `…:59:59Z` or `…:00:00Z` per fetch, so after the 5h
+  window went away the strip changed between a lone "Fable only" ring and
+  both rings. The ring now draws each provider from its
+  primary/secondary/tertiary windows only, plus the windows
+  `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects; extras no longer get pool
+  units of their own (`claude.p0`, `cursor.p0` go away). Antigravity keeps
+  its G / C pool units. The rows body takes its lanes from the extras only
+  for Antigravity; for any other provider, separate pools on one billing
+  cycle (Doubao's other plans, Factory's Core pool) no longer replace the
+  positional lanes.
 - `showy-quota serve stop` exits 1 and names the PID when the managed
   `codexbar serve` will not exit, instead of exiting 0 with no message. The PID
   record is kept for `showy-quota serve status`.

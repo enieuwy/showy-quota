@@ -1,0 +1,50 @@
+/* showy-quota — Waybar stylesheet fragment.
+ *
+ * Append to ~/.config/waybar/style.css. See docs/waybar.md.
+ *
+ * The module's `class` list carries the severity band the terminal strips
+ * color directly: `good`, `warn`, `bad`, or `unknown` when no provider has a
+ * renderable window. `stale` and `degraded` are added alongside the band, so a
+ * stale bad reading matches both `.bad` and `.stale`; order the rules so the
+ * marker you care about most comes last.
+ *
+ * Colors below mirror the renderer's defaults
+ * (SHOWY_QUOTA_PALETTE_PRIMARY_GOOD / _WARN / _BAD / _UNKNOWN). Change them
+ * here, not in config.env: config.env themes the terminal strips, and a
+ * desktop bar belongs to its own stylesheet. */
+
+#custom-showy-quota {
+  padding: 0 8px;
+}
+
+#custom-showy-quota.good {
+  color: #25be6a;
+}
+
+#custom-showy-quota.warn {
+  color: #f0af00;
+}
+
+#custom-showy-quota.bad {
+  color: #ee5396;
+}
+
+/* No provider reported a renderable window: CodexBar has nothing enabled yet,
+ * the provider filters removed everything, or every provider errored. The
+ * tooltip says which. */
+#custom-showy-quota.unknown {
+  color: #6c7086;
+}
+
+/* The cache crossed the stale horizon, or this provider's own carried-forward
+ * slice did: the numbers are frozen, not current. Dim rather than recolor so
+ * the band stays readable underneath. */
+#custom-showy-quota.stale {
+  opacity: 0.55;
+}
+
+/* CodexBar answered through degraded CLI fallback instead of `codexbar serve`.
+ * The numbers are real; the path that fetched them is slower and coarser. */
+#custom-showy-quota.degraded {
+  font-style: italic;
+}

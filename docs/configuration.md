@@ -70,6 +70,7 @@ Generated from `share/config-manifest.json`.
 | SHOWY_QUOTA_SKETCHYBAR_LABEL_WIDTH | sketchybar_label_width | integer | 32 | shell | Sketchybar label width. |
 | SHOWY_QUOTA_SKETCHYBAR_PLACEMENT | sketchybar_placement | string | left | shell | Sketchybar placement. |
 | SHOWY_QUOTA_SKETCHYBAR_BODY | sketchybar_body | string | rows | shell | Sketchybar body. |
+| SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS | — | csv |  | shell, native | Extra CodexBar windows SketchyBar also draws, as provider.id entries; a trailing * matches an id prefix. Empty draws only the primary/secondary/tertiary windows. |
 | SHOWY_QUOTA_SKETCHYBAR_POPUP | sketchybar_popup | string | click | shell | Sketchybar popup. |
 | SHOWY_QUOTA_SKETCHYBAR_NOTCH_MARGIN | sketchybar_notch_margin | integer | 4 | shell | Sketchybar notch margin. |
 | SHOWY_QUOTA_SKETCHYBAR_COMPACT_PROVIDER_COUNT | sketchybar_compact_provider_count | integer | 5 | shell | Sketchybar compact provider count. |
@@ -118,6 +119,12 @@ Generated from `share/config-manifest.json`.
 | SHOWY_QUOTA_VERTICAL_RESET_CLOCK | vertical_reset_clock | boolean | True | native, zellij | Vertical reset clock. |
 | SHOWY_QUOTA_CAP_LEFT | cap_left | glyph |  | native, zellij | Cap left. |
 | SHOWY_QUOTA_CAP_RIGHT | cap_right | glyph |  | native, zellij | Cap right. |
+| SHOWY_QUOTA_WAYBAR_FORMAT | — | string | {sigil} {used}% | native | Waybar text template, expanded once per provider. |
+| SHOWY_QUOTA_WAYBAR_SEPARATOR | — | string |    | native | Separator between providers in the Waybar text. |
+| SHOWY_QUOTA_POLYBAR_FORMAT | — | string | {sigil} {used}% | native | Polybar text template, expanded once per provider. |
+| SHOWY_QUOTA_POLYBAR_SEPARATOR | — | string |    | native | Separator between providers in the Polybar line. |
+| SHOWY_QUOTA_LINUX_CLICK | — | string |  | native | Default click action for the Waybar and Polybar adapters. |
+| SHOWY_QUOTA_LINUX_OPEN | — | string | xdg-open | native | Opener the Waybar and Polybar adapters use for a provider status URL. |
 | SHOWY_QUOTA_RENDER_BIN | — | string |  | shell | Render bin. |
 | SHOWY_QUOTA_FETCH_BIN | — | string |  | shell | Fetch bin. |
 | SHOWY_QUOTA_FIXTURE | — | string |  | shell | Fixture. |

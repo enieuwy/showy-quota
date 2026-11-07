@@ -27,15 +27,15 @@ pub(crate) struct ProviderMetric {
     /// Consumers need it to tell "the provider is down" from "you are out of
     /// quota"; both look like a failing request from the outside.
     #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<StatusMetric>,
+    pub(crate) status: Option<StatusMetric>,
     pub(crate) error: Option<ErrorMetric>,
 }
 
 #[derive(Clone, Serialize)]
 pub(crate) struct StatusMetric {
-    indicator: String,
+    pub(crate) indicator: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    url: Option<String>,
+    pub(crate) url: Option<String>,
     /// The status page's own wording (`Partial outage`), when it sends one.
     #[serde(skip_serializing_if = "Option::is_none")]
     description: Option<String>,
@@ -118,7 +118,7 @@ struct Timing {
 #[derive(Clone, Serialize)]
 pub(crate) struct ErrorMetric {
     kind: ErrorKind,
-    message: String,
+    pub(crate) message: String,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -279,6 +279,12 @@ fn collect_metrics(
 /// only transport-level failures are fatal.
 pub(crate) fn parse_display_payload(payload: &[u8]) -> Result<Vec<ProviderRecord>, RenderError> {
     Ok(display_records(parse_display_array(payload)?))
+}
+
+/// The transport checks of [`parse_display_payload`] (size cap, JSON, array),
+/// for an emitter that also reads fields the typed record does not carry.
+pub(crate) fn display_array(payload: &[u8]) -> Result<Vec<Value>, RenderError> {
+    parse_display_array(payload)
 }
 
 fn parse_display_array(payload: &[u8]) -> Result<Vec<Value>, RenderError> {

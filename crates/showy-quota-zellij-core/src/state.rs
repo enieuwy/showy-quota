@@ -1168,15 +1168,19 @@ mod tests {
                 ]
             }
         }]));
-        let state = state(&source, &config(), &settings());
+        let plain = state(&source, &config(), &settings());
         let strip = strip_units(&source, &config());
         let strip_ids: Vec<String> = strip.iter().map(|unit| unit.unit.clone()).collect();
-        assert_eq!(units(&state), strip_ids, "the strip's units, in pill order");
-        assert_eq!(units(&state), vec!["cursor", "cursor.p0"]);
+        assert_eq!(units(&plain), strip_ids, "the strip's units, in pill order");
+        assert_eq!(
+            units(&plain),
+            vec!["cursor"],
+            "an unselected extra never gets a unit of its own"
+        );
 
         // The ring is the longest window; equal-length windows are its
         // breakdown bars, with no pace mark.
-        let cursor = ring(&state, "cursor");
+        let cursor = ring(&plain, "cursor");
         assert_eq!(cursor["provider"], "cursor");
         assert_eq!(cursor["name"], "Cursor");
         assert!(cursor["pool"].is_null());
@@ -1209,25 +1213,58 @@ mod tests {
         assert_eq!(cursor["label"], strip[0].label);
         assert_eq!(cursor["urgent"], false);
 
-        // Grok Bot is a model pool of Cursor: its own unit, as on the strip.
-        let grok = ring(&state, "cursor.p0");
-        assert_eq!(grok["provider"], "cursor");
-        assert_eq!(grok["pool"], "G");
-        assert_eq!(grok["poolName"], "Grok Bot");
-        assert_eq!(grok["ring"]["remainingPercent"], 10);
-        assert_eq!(grok["ring"]["severity"], "bad");
-        assert_eq!(grok["countdownMinutes"], 20);
-        assert_eq!(grok["countdown"], "20m");
+        // Grok Bot is an extra window of Cursor: drawn only when
+        // `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects it, as a bar of
+        // Cursor's unit with its own pace, as on the strip. Two bar slots
+        // exist and positional windows fill them first, so it needs a free
+        // slot.
+        let selecting = RenderConfig {
+            sketchybar_extra_windows: vec!["cursor.grok-bot".into()],
+            ..config()
+        };
+        let full = state(&source, &selecting, &settings());
+        let full_titles: Vec<_> = ring(&full, "cursor")["bars"]
+            .as_array()
+            .expect("bars")
+            .iter()
+            .map(|bar| bar["title"].clone())
+            .collect();
         assert_eq!(
-            grok["urgent"], true,
-            "20 minutes is inside the urgent window"
+            full_titles,
+            vec!["Cursor", "Third Party"],
+            "no free slot behind two positional bars"
         );
-        assert_eq!(grok["bars"], json!([]));
-        assert_eq!(grok["note"], "20m = time until the ring resets");
+        let roomy = self::source(json!([{
+            "provider": "cursor",
+            "rateWindowLabels": {"primary": "Total", "secondary": "Cursor"},
+            "usage": {
+                "primary": {"usedPercent": 40, "resetsAt": "2099-01-16T00:00:00Z", "windowMinutes": 43200},
+                "secondary": {"usedPercent": 70, "resetsAt": "2099-01-16T00:00:00Z", "windowMinutes": 43200},
+                "extraRateWindows": [
+                    {"id": "grok-bot", "title": "Grok Bot",
+                     "window": {"usedPercent": 90, "resetsAt": "2099-01-01T00:20:00Z", "windowMinutes": 300}}
+                ]
+            }
+        }]));
+        let selected = state(&roomy, &selecting, &settings());
+        assert_eq!(units(&selected), vec!["cursor"]);
+        let cursor = ring(&selected, "cursor");
+        let bars = cursor["bars"].as_array().expect("bars");
+        let titles: Vec<_> = bars.iter().map(|bar| bar["title"].clone()).collect();
+        assert_eq!(titles, vec!["Cursor", "Grok Bot"]);
+        let grok = &bars[1];
+        assert_eq!(grok["remainingPercent"], 10);
+        assert_eq!(grok["severity"], "bad");
+        assert_eq!(grok["breakdown"], false);
+        assert!(
+            grok["paceFraction"].is_number(),
+            "a selected extra keeps its own pace"
+        );
         assert_eq!(
-            cursor["note"], "2w = time until the bar resets",
-            "a unit with bars counts to its shortest bar"
+            cursor["countdown"], "2w",
+            "the label counts to the shortest positional window, never to an extra"
         );
+        assert_eq!(cursor["urgent"], false);
     }
 
     #[test]

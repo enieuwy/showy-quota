@@ -3177,6 +3177,18 @@ boot_err=$(run_sketchybar_items codexbar-mixed.json "${boot_cache}" "${boot_log}
 assert_contains "bootstrap-run plugin declares the ring units" "--add ring showy_quota.codex.ring" "$(< "${boot_log}")"
 assert_not_contains "bootstrap-run plugin keeps the registry" "unbound variable" "${boot_err}"
 
+# Units of one provider (model pools) sit closer together than providers.
+pool_gap_cache=$(mk_cache)
+pool_gap_fixture="${TMP}/codexbar-claude-antigravity.json"
+jq -s '[(.[0][] | select(.provider == "claude")), .[1][]]' \
+    "${FIXTURE_DIR}/codexbar-mixed.json" "${FIXTURE_DIR}/codexbar-antigravity-quad.json" \
+    > "${pool_gap_fixture}"
+pool_gap_log="${TMP}/sb-ring-pool-gap.log"
+run_sketchybar_plugin "${pool_gap_fixture}" "${pool_gap_cache}" "${pool_gap_log}" SHOWY_QUOTA_SKETCHYBAR_BODY=ring
+pool_gap_widths="$(grep -o -- '--set showy_quota\.gap\.[a-z.]* width=[0-9]*' "${pool_gap_log}" | sort -u | tr '\n' ' ')"
+assert_contains "ring keeps the provider gap before the first pool unit" "--set showy_quota.gap.antigravity.g width=15" "${pool_gap_widths}"
+assert_contains "ring keeps the pool gap between units of one provider" "--set showy_quota.gap.antigravity.c width=3" "${pool_gap_widths}"
+
 # First ring tick after an upgrade: rows items for a provider that has since
 # left the filtered set are in neither the saved list nor the desired set, so
 # only a whole-body pattern sweep removes them.
@@ -8261,6 +8273,203 @@ if [[ -e "${layout_none}" ]]; then
 else
     ok "layout mode keeps the stored plan when the reply was dropped"
 fi
+
+printf '\nLinux desktop bars (Waybar, Polybar)\n'
+
+# The ledger's own acceptance check: one Waybar object with a text and a class.
+waybar_out=$(run_renderer_json showy-quota-waybar codexbar-realistic.json)
+if printf '%s' "${waybar_out}" | jq -e '.text and .class' >/dev/null 2>&1; then
+    ok "waybar emits an object carrying text and class"
+else
+    fail "waybar emits an object carrying text and class" "${waybar_out}"
+fi
+assert_equals "waybar text expands the template once per provider" \
+    "CX 59%  CL 17%" "$(printf '%s' "${waybar_out}" | jq -r '.text')"
+assert_equals "waybar percentage reports the worst window used percent" \
+    "59" "$(printf '%s' "${waybar_out}" | jq -r '.percentage')"
+assert_equals "waybar class carries the worst window band" \
+    '["good"]' "$(printf '%s' "${waybar_out}" | jq -c '.class')"
+assert_contains "waybar tooltip names every window" \
+    "codex secondary: 59% used, 41% left" \
+    "$(printf '%s' "${waybar_out}" | jq -r '.tooltip')"
+
+# The band must follow the data, not the surface: the same driver over a
+# nearly-exhausted fixture has to flip good → bad so a stylesheet's
+# `.bad` rule takes over.
+waybar_bad=$(run_renderer_json showy-quota-waybar codexbar-low.json)
+assert_equals "waybar class flips to bad as quota drains" \
+    '["bad"]' "$(printf '%s' "${waybar_bad}" | jq -c '.class')"
+assert_equals "waybar percentage follows the drained window" \
+    "92" "$(printf '%s' "${waybar_bad}" | jq -r '.percentage')"
+
+# Waybar reads both the label and the tooltip as Pango markup, so a provider
+# error message carrying `<` must arrive escaped or the module renders blank.
+waybar_markup_fixture="${TMP}/waybar-markup.json"
+cat > "${waybar_markup_fixture}" <<'EOF'
+[{"provider":"codex","usage":{"primary":{"usedPercent":10}}},
+ {"provider":"claude","error":"token <expired> & unusable"}]
+EOF
+waybar_markup=$(run_renderer_json showy-quota-waybar "${waybar_markup_fixture}")
+assert_contains "waybar escapes markup in the tooltip" \
+    "&lt;expired&gt; &amp; unusable" "$(printf '%s' "${waybar_markup}" | jq -r '.tooltip')"
+
+# Provider filters are shared data-plane policy, not a per-surface feature.
+waybar_filtered=$(run_renderer_json showy-quota-waybar codexbar-realistic.json \
+    SHOWY_QUOTA_PROVIDERS=claude)
+assert_equals "waybar honors the shared provider allowlist" \
+    "CL 17%" "$(printf '%s' "${waybar_filtered}" | jq -r '.text')"
+
+polybar_out=$(run_renderer_json showy-quota-polybar codexbar-realistic.json)
+assert_equals "polybar colors each provider with its own band" \
+    '%{F#25be6a}CX 59%%{F-}  %{F#25be6a}CL 17%%{F-}' "${polybar_out}"
+polybar_bad=$(run_renderer_json showy-quota-polybar codexbar-low.json)
+assert_contains "polybar band tracks a drained window" '%{F#ee5396}' "${polybar_bad}"
+assert_not_contains "polybar emits no action without a configured click" \
+    '%{A' "${polybar_out}"
+
+polybar_click=$(run_renderer_json showy-quota-polybar codexbar-realistic.json \
+    SHOWY_QUOTA_LINUX_CLICK='xdg-open https://example.com/usage')
+assert_contains "polybar wraps the configured click and escapes its colons" \
+    '%{A1:xdg-open https\://example.com/usage:}' "${polybar_click}"
+assert_contains "polybar closes the click action" '%{A}' "${polybar_click}"
+
+# A provider incident outranks the configured click on both bars, through the
+# same status-URL guard the SketchyBar icon click uses.
+polybar_incident=$(run_renderer_json showy-quota-polybar codexbar-status-major.json \
+    SHOWY_QUOTA_LINUX_CLICK='xdg-open https://example.com/usage')
+assert_contains "polybar incident click opens the status page" \
+    '%{A1:xdg-open '\''https\://status.openai.com/'\'':}' "${polybar_incident}"
+
+# --click must run the resolved action, not print it. The stub opener records
+# its argv so the assertion sees what a real xdg-open would have received.
+run_waybar_click() {
+    local fixture="$1"
+    shift
+    env \
+        PATH="${stub_dir}:${PATH}" \
+        SHOWY_QUOTA_NO_CONFIG=1 \
+        "$@" \
+        "${REPO_ROOT}/bin/showy-quota-waybar" --click --json "$(fixture_path "${fixture}")"
+}
+
+waybar_open_log="${TMP}/waybar-open.log"
+waybar_opener="${TMP}/waybar-opener"
+cat > "${waybar_opener}" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "${waybar_open_log}"
+EOF
+chmod +x "${waybar_opener}"
+run_waybar_click codexbar-status-major.json \
+    SHOWY_QUOTA_LINUX_OPEN="${waybar_opener}" >/dev/null 2>&1
+assert_equals "waybar --click opens the incident status page" \
+    "https://status.openai.com/" "$(cat "${waybar_open_log}" 2>/dev/null)"
+
+# A loopback status URL is not openable, so the click falls back to the
+# configured action instead of opening a local address.
+waybar_loopback_fixture="${TMP}/waybar-loopback.json"
+jq -c '[.[] | .status.url = "http://127.0.0.1:8080"]' \
+    "$(fixture_path codexbar-status-major.json)" > "${waybar_loopback_fixture}"
+rm -f "${waybar_open_log}"
+run_waybar_click "${waybar_loopback_fixture}" \
+    SHOWY_QUOTA_LINUX_OPEN="${waybar_opener}" \
+    SHOWY_QUOTA_LINUX_CLICK="${waybar_opener} fallback" >/dev/null 2>&1
+assert_equals "waybar --click rejects a loopback status URL" \
+    "fallback" "$(cat "${waybar_open_log}" 2>/dev/null)"
+
+# The click expands no template, so a rejected bar format must not take the
+# click down with the text.
+rm -f "${waybar_open_log}"
+run_waybar_click codexbar-status-major.json \
+    SHOWY_QUOTA_LINUX_OPEN="${waybar_opener}" \
+    SHOWY_QUOTA_WAYBAR_FORMAT='{usedd}' \
+    SHOWY_QUOTA_POLYBAR_FORMAT='{usedd}' >/dev/null 2>&1
+assert_equals "waybar --click survives a rejected bar format" \
+    "https://status.openai.com/" "$(cat "${waybar_open_log}" 2>/dev/null)"
+
+# An unsafe configured click must never reach a shell.
+rm -f "${waybar_open_log}"
+run_waybar_click codexbar-realistic.json \
+    SHOWY_QUOTA_LINUX_CLICK="${waybar_opener} pwned; ${waybar_opener} chained" \
+    >/dev/null 2>&1
+if [[ -e "${waybar_open_log}" ]]; then
+    fail "waybar --click drops a click command carrying a shell separator" \
+        "$(cat "${waybar_open_log}")"
+else
+    ok "waybar --click drops a click command carrying a shell separator"
+fi
+
+# Freshness markers travel as extra classes so one CSS rule dims frozen data.
+linux_bar_fetch_stub="${TMP}/linux-bar-fetch-no-persist"
+cat > "${linux_bar_fetch_stub}" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "${linux_bar_fetch_stub}"
+
+run_linux_bar_cache() {
+    local renderer="$1" cache="$2"
+    shift 2
+    env -u SHOWY_QUOTA_DEGRADED_CLI \
+        PATH="${stub_dir}:${PATH}" \
+        SHOWY_QUOTA_NO_CONFIG=1 \
+        SHOWY_QUOTA_CACHE_DIR="${cache}" \
+        SHOWY_QUOTA_FETCH_BIN="${linux_bar_fetch_stub}" \
+        "$@" \
+        "${REPO_ROOT}/bin/${renderer}" 2>/dev/null
+}
+
+waybar_fresh_cache=$(mk_cache)
+seed_usage_cache "${waybar_fresh_cache}" codexbar-realistic.json serve
+waybar_out=$(run_linux_bar_cache showy-quota-waybar "${waybar_fresh_cache}")
+assert_equals "waybar fresh cache carries the band alone" \
+    '["good"]' "$(printf '%s' "${waybar_out}" | jq -c '.class')"
+
+waybar_stale_cache=$(mk_cache)
+seed_usage_cache "${waybar_stale_cache}" codexbar-realistic.json serve
+touch -t 202001010000 "${waybar_stale_cache}/usage.json"
+waybar_out=$(run_linux_bar_cache showy-quota-waybar "${waybar_stale_cache}")
+assert_equals "waybar stale cache adds the stale class beside the band" \
+    '["good","stale"]' "$(printf '%s' "${waybar_out}" | jq -c '.class')"
+assert_contains "waybar stale cache says so in the tooltip" \
+    "cached data is stale" "$(printf '%s' "${waybar_out}" | jq -r '.tooltip')"
+
+waybar_degraded_cache=$(mk_cache)
+seed_usage_cache "${waybar_degraded_cache}" codexbar-realistic.json cli
+waybar_out=$(run_linux_bar_cache showy-quota-waybar "${waybar_degraded_cache}")
+assert_equals "waybar cli source adds the degraded class" \
+    '["good","degraded"]' "$(printf '%s' "${waybar_out}" | jq -c '.class')"
+
+polybar_stale_cache=$(mk_cache)
+seed_usage_cache "${polybar_stale_cache}" codexbar-realistic.json serve
+touch -t 202001010000 "${polybar_stale_cache}/usage.json"
+polybar_out=$(run_linux_bar_cache showy-quota-polybar "${polybar_stale_cache}")
+assert_contains "polybar stale cache greys every provider" '%{F#6c7086}' "${polybar_out}"
+assert_not_contains "polybar stale cache drops the band color" '%{F#25be6a}' "${polybar_out}"
+
+# A status-bar module must not break the bar: with no usable cache and a
+# failing fetch, Waybar still gets one valid object and Polybar one line.
+waybar_empty_cache=$(mk_cache)
+waybar_out=$(run_linux_bar_cache showy-quota-waybar "${waybar_empty_cache}")
+if printf '%s' "${waybar_out}" | jq -e '.class == ["unknown"] and .text == "AI ?"' >/dev/null 2>&1; then
+    ok "waybar without a usable cache still prints one valid object"
+else
+    fail "waybar without a usable cache still prints one valid object" "${waybar_out}"
+fi
+polybar_empty_cache=$(mk_cache)
+assert_equals "polybar without a usable cache still prints one line" \
+    "AI ?" "$(run_linux_bar_cache showy-quota-polybar "${polybar_empty_cache}")"
+
+# --json must reject a readable file that is not valid quota JSON.
+for linux_bar_renderer in showy-quota-waybar showy-quota-polybar; do
+    linux_bar_rc=0
+    env SHOWY_QUOTA_NO_CONFIG=1 "${REPO_ROOT}/bin/${linux_bar_renderer}" \
+        --json "$(fixture_path codexbar-non-array.json)" >/dev/null 2>&1 || linux_bar_rc=$?
+    if (( linux_bar_rc != 0 )); then
+        ok "${linux_bar_renderer} --json rejects non-quota JSON file"
+    else
+        fail "${linux_bar_renderer} --json rejects non-quota JSON file" "rc=${linux_bar_rc}"
+    fi
+done
 
 
 # ── summary ──────────────────────────────────────────────────────────
