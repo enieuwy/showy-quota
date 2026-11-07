@@ -667,6 +667,8 @@ pub(crate) struct ProviderPresentation {
     id: String,
     name: String,
     tag: String,
+    /// The provider's logo file ([`RenderConfig::provider_logo`]), or null.
+    logo: Option<String>,
     plan: Option<String>,
     pub(crate) state: ProviderState,
     /// The sanitized error message when `state` is `error`.
@@ -796,6 +798,7 @@ pub(crate) struct DetailFacts {
 pub(crate) fn provider_presentations(
     filtered: &FilteredMetrics,
     freshness: impl Fn(&str) -> SliceFreshness,
+    logo: impl Fn(&str) -> Option<String>,
 ) -> Vec<ProviderPresentation> {
     let mut providers: Vec<ProviderPresentation> = filtered
         .metrics
@@ -803,7 +806,12 @@ pub(crate) fn provider_presentations(
         .zip(&filtered.metric_records)
         .map(|(metric, &index)| {
             let prepared = &filtered.records[index];
-            provider_presentation(metric, prepared, freshness(&metric.provider))
+            provider_presentation(
+                metric,
+                prepared,
+                freshness(&metric.provider),
+                logo(&metric.provider),
+            )
         })
         .collect();
     let mut ranked: Vec<usize> = (0..providers.len())
@@ -823,6 +831,7 @@ fn provider_presentation(
     metric: &ProviderMetric,
     prepared: &PreparedProvider,
     freshness: SliceFreshness,
+    logo: Option<String>,
 ) -> ProviderPresentation {
     let record = &prepared.record;
     let name = display_name(&record.provider);
@@ -858,6 +867,7 @@ fn provider_presentation(
     ProviderPresentation {
         id: record.provider.clone(),
         tag: provider_sigil(&record.provider),
+        logo,
         plan: plan(record, &name),
         name,
         state,

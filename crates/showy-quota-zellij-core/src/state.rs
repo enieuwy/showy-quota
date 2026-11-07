@@ -452,14 +452,18 @@ pub fn emit_state(
         .collect();
     // A pane draws a wholly stale snapshot (old file, or `--stale`) stale
     // everywhere, as the bars grey every provider.
-    let presented = provider_presentations(&filtered, |provider| {
-        let mut freshness = provider_freshness
-            .get(provider)
-            .cloned()
-            .expect("every metric row has freshness");
-        freshness.stale |= whole_stale;
-        freshness
-    });
+    let presented = provider_presentations(
+        &filtered,
+        |provider| {
+            let mut freshness = provider_freshness
+                .get(provider)
+                .cloned()
+                .expect("every metric row has freshness");
+            freshness.stale |= whole_stale;
+            freshness
+        },
+        |provider| config.provider_logo(provider),
+    );
 
     // The envelope source is only the starting point: a `cli` publish whose
     // slices were all filtered out shows no CLI-sourced row, and a serve

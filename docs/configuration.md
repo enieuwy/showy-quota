@@ -54,7 +54,7 @@ Generated from `share/config-manifest.json`.
 | SHOWY_QUOTA_GOOD_MIN_REMAINING | good_min_remaining | integer | 40 | shell, native, zellij | Good min remaining. |
 | SHOWY_QUOTA_WARN_MIN_REMAINING | warn_min_remaining | integer | 15 | shell, native, zellij | Warn min remaining. |
 | SHOWY_QUOTA_TIME_WARN_MINUTES | time_warn_minutes | integer | 30 | shell, native, zellij | Time warn minutes. |
-| SHOWY_QUOTA_CODEXBAR_RESOURCES | codexbar_resources | string | /Applications/CodexBar.app/Contents/Resources | shell | Codexbar resources. |
+| SHOWY_QUOTA_CODEXBAR_RESOURCES | codexbar_resources | string | /Applications/CodexBar.app/Contents/Resources | shell, native | CodexBar's Resources folder. Its ProviderIcon-<id>.svg files are the provider logos SketchyBar draws and showy-quota-state lists as each provider's logo. |
 | SHOWY_QUOTA_SKETCHYBAR_IMAGE_CACHE | sketchybar_image_cache | string | ${SHOWY_QUOTA_CACHE_DIR}/sketchybar | shell | Sketchybar image cache. |
 | SHOWY_QUOTA_SKETCHYBAR_CLICK | sketchybar_click | string | open -b com.steipete.codexbar | shell | Sketchybar click. |
 | SHOWY_QUOTA_SKETCHYBAR_UPDATE_FREQ | sketchybar_update_freq | integer | 10 | shell | Sketchybar update freq. |

@@ -112,6 +112,9 @@ pub struct RenderConfig {
     /// `extraRateWindows` the SketchyBar bodies draw beside the positional
     /// windows. Empty: positional windows only. See [`Self::selected_extras`].
     pub sketchybar_extra_windows: Vec<String>,
+    /// CodexBar's Resources folder: its `ProviderIcon-<id>.svg` files are the
+    /// provider logos. See [`Self::provider_logo`].
+    pub codexbar_resources: String,
 }
 
 include!("config_generated.rs");
@@ -127,6 +130,24 @@ impl RenderConfig {
         let mut config = Self::default();
         config.apply_getter(&|name| env.get(name).cloned());
         config
+    }
+
+    /// The provider's logo: `ProviderIcon-<id>.svg` in CodexBar's Resources
+    /// folder, the file SketchyBar draws, when it is a file. The folder must
+    /// be an absolute path of at most 1024 bytes without control characters,
+    /// as the SketchyBar plugin requires; `provider` must be a valid id, so it
+    /// cannot leave the folder.
+    pub fn provider_logo(&self, provider: &str) -> Option<String> {
+        let folder = self.codexbar_resources.trim_end_matches('/');
+        if !folder.starts_with('/')
+            || folder.len() > 1024
+            || folder.chars().any(char::is_control)
+            || !crate::codexbar::valid_provider_id(provider)
+        {
+            return None;
+        }
+        let path = format!("{folder}/ProviderIcon-{provider}.svg");
+        std::path::Path::new(&path).is_file().then_some(path)
     }
 
     pub fn from_kdl_config(kdl: &BTreeMap<String, String>) -> Self {
@@ -765,6 +786,36 @@ mod tests {
         let mut kdl = BTreeMap::new();
         kdl.insert(key.to_string(), "77".to_string());
         assert_eq!(RenderConfig::from_kdl_config(&kdl).good_min_remaining, 77);
+    }
+
+    #[test]
+    fn provider_logo_is_codexbars_svg_only_inside_a_safe_folder() {
+        let folder =
+            std::env::temp_dir().join(format!("showy-quota-logo-test.{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(folder.join("ProviderIcon-codex.svg"), "<svg/>").expect("logo");
+        std::fs::write(folder.join("ProviderIcon-..svg"), "<svg/>").expect("decoy");
+        let at = |resources: &str| RenderConfig {
+            codexbar_resources: resources.to_owned(),
+            ..RenderConfig::default()
+        };
+        let root = folder.to_str().expect("utf-8").to_owned();
+        let expected = format!("{root}/ProviderIcon-codex.svg");
+        assert_eq!(at(&root).provider_logo("codex"), Some(expected.clone()));
+        assert_eq!(
+            at(&format!("{root}/")).provider_logo("codex"),
+            Some(expected),
+            "a trailing slash names the same folder"
+        );
+        assert_eq!(at(&root).provider_logo("claude"), None, "no file, no logo");
+        assert_eq!(
+            at(&root).provider_logo("."),
+            None,
+            "an invalid id never names a file"
+        );
+        assert_eq!(at("relative/Resources").provider_logo("codex"), None);
+        assert_eq!(at(&format!("{root}\n")).provider_logo("codex"), None);
+        std::fs::remove_dir_all(&folder).expect("cleanup");
     }
 
     #[test]

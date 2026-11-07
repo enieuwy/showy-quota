@@ -166,6 +166,7 @@
         "id": {"type": "string"},
         "name": {"type": "string"},
         "tag": {"type": "string"},
+        "logo": {"description": "The provider's logo file: ProviderIcon-<id>.svg in SHOWY_QUOTA_CODEXBAR_RESOURCES (the SVG SketchyBar draws), or null when there is none. Optional for older producers.", "type": ["string", "null"]},
         "plan": {"type": ["string", "null"]},
         "state": {"enum": ["fresh", "stale", "error"]},
         "reason": {"type": ["string", "null"]},

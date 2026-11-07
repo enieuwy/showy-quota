@@ -26,6 +26,7 @@ impl Default for RenderConfig {
             good_min_remaining: 40,
             warn_min_remaining: 15,
             time_warn_minutes: 30,
+            codexbar_resources: "/Applications/CodexBar.app/Contents/Resources".into(),
             sketchybar_extra_windows: vec![],
             zellij_bar_width: 12,
             terminal_bar_mode: "auto".into(),
@@ -90,6 +91,7 @@ impl RenderConfig {
         self.good_min_remaining = get_i32(&get, "SHOWY_QUOTA_GOOD_MIN_REMAINING", self.good_min_remaining);
         self.warn_min_remaining = get_i32(&get, "SHOWY_QUOTA_WARN_MIN_REMAINING", self.warn_min_remaining);
         self.time_warn_minutes = get_i64(&get, "SHOWY_QUOTA_TIME_WARN_MINUTES", self.time_warn_minutes);
+        assign_string(&get, "SHOWY_QUOTA_CODEXBAR_RESOURCES", &mut self.codexbar_resources);
         self.sketchybar_extra_windows = get_csv(&get, "SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS", &self.sketchybar_extra_windows);
         self.zellij_bar_width = get_usize(&get, "SHOWY_QUOTA_ZELLIJ_BAR_WIDTH", self.zellij_bar_width);
         assign_string(&get, "SHOWY_QUOTA_TERMINAL_BAR_MODE", &mut self.terminal_bar_mode);
@@ -151,6 +153,7 @@ fn kdl_aliases(name: &str) -> &'static [&'static str] {
         "SHOWY_QUOTA_GOOD_MIN_REMAINING" => &["good_min_remaining"],
         "SHOWY_QUOTA_WARN_MIN_REMAINING" => &["warn_min_remaining"],
         "SHOWY_QUOTA_TIME_WARN_MINUTES" => &["time_warn_minutes"],
+        "SHOWY_QUOTA_CODEXBAR_RESOURCES" => &["codexbar_resources"],
         "SHOWY_QUOTA_ZELLIJ_BAR_WIDTH" => &["bar_width"],
         "SHOWY_QUOTA_TERMINAL_BAR_MODE" => &["terminal_bar_mode"],
         "SHOWY_QUOTA_PROVIDER_MODES" => &["provider_modes"],

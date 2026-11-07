@@ -917,11 +917,17 @@
       "type": "string",
       "default": "/Applications/CodexBar.app/Contents/Resources",
       "scope": [
-        "shell"
+        "shell",
+        "native"
       ],
-      "description": "Codexbar resources.",
+      "description": "CodexBar's Resources folder. Its ProviderIcon-<id>.svg files are the provider logos SketchyBar draws and showy-quota-state lists as each provider's logo.",
       "shell": {
         "operator": ":=",
+        "default": "/Applications/CodexBar.app/Contents/Resources"
+      },
+      "rust": {
+        "field": "codexbar_resources",
+        "type": "String",
         "default": "/Applications/CodexBar.app/Contents/Resources"
       },
       "example": "/Applications/CodexBar.app/Contents/Resources"
