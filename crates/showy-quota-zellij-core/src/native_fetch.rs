@@ -1912,6 +1912,12 @@ fn coordinator_config(config: &Config) -> State {
     state.failures_before_cli = config.serve_failures_before_cli.max(1);
     state.fallback_jitter_seconds = 0.0;
     state.show_build_marker = false;
+    // The coordinator bounds the provider array; publication bounds the whole
+    // envelope against the same limit, and `providerMeta` adds about 70 bytes
+    // a provider. Reserve room for it (16 KiB, or a quarter of a small limit)
+    // so a carried array that fits is never rejected at publication.
+    let envelope_room = (16 * 1024).min(config.max_usage_json_bytes / 4);
+    state.max_payload_bytes = config.max_usage_json_bytes - envelope_room;
     let render = RenderConfig::from_env();
     state.render_config.providers = render.providers.clone();
     state.render_config.providers_exclude = render.providers_exclude;

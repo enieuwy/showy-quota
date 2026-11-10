@@ -90,7 +90,8 @@
         "resetsAt": {"type": ["string", "null"]},
         "resetDescription": {"type": ["string", "null"]},
         "windowMinutes": {"type": ["integer", "null"]},
-        "minutesUntilReset": {"type": ["integer", "null"]}
+        "minutesUntilReset": {"type": ["integer", "null"]},
+        "lastKnownAt": {"type": ["integer", "null"], "description": "Set on a window CodexBar stopped sending, kept by the fetcher: the epoch second it was last measured. Its values are last-known. Optional for older producers."}
       }
     },
     "status": {

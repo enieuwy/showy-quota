@@ -970,7 +970,7 @@ fn ring_unit_args(unit: &RingUnit, settings: &FrameSettings, icon: &IconChoice) 
 
     let ring_color = if error {
         settings.ring_unknown_argb()
-    } else if stale {
+    } else if stale || unit.ring.last_known_at.is_some() {
         settings.ring_stale_argb()
     } else {
         settings.ring_window_argb(&unit.ring)

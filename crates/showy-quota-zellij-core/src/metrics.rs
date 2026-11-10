@@ -94,8 +94,20 @@ pub(crate) struct ExtraWindowMetric {
     window_minutes: Option<i64>,
     #[serde(rename = "minutesUntilReset")]
     pub(crate) minutes_until_reset: Option<i64>,
+    /// Set on a window CodexBar stopped sending, kept by the fetcher: the
+    /// epoch second it was last measured. Its values are last-known.
+    #[serde(rename = "lastKnownAt")]
+    pub(crate) last_known_at: Option<i64>,
     #[serde(flatten)]
     timing: Timing,
+}
+
+impl ExtraWindowMetric {
+    /// A current measurement: known usage that CodexBar still sends. Text
+    /// surfaces (template, prompt, Waybar/Polybar) pick windows from these.
+    pub(crate) fn is_live(&self) -> bool {
+        self.usage_known && self.last_known_at.is_none()
+    }
 }
 
 /// Reset facts derived once from a window's reset and length, with the same
@@ -354,10 +366,12 @@ fn prepared_positions(
             positions[index] = Some(found);
             continue;
         }
-        let Some(origin) = windows
-            .iter()
-            .find(|facts| facts.slot.starts_with("extra:") && facts.visible && facts.usage_known)
-        else {
+        let Some(origin) = windows.iter().find(|facts| {
+            facts.slot.starts_with("extra:")
+                && facts.visible
+                && facts.usage_known
+                && facts.last_known_at.is_none()
+        }) else {
             continue;
         };
         let mut promoted = origin.clone();
@@ -642,6 +656,7 @@ fn extra_window_metric(
         reset_description: known.then(|| window.reset_description.clone()).flatten(),
         window_minutes: known.then_some(window.window_minutes).flatten(),
         minutes_until_reset: known.then_some(window.minutes_until_reset).flatten(),
+        last_known_at: window.last_known_at,
         timing: if known {
             window.timing
         } else {
@@ -858,9 +873,13 @@ fn provider_presentation(
         .filter(|window| !(pooled && !window.slot.starts_with("extra:")))
         .cloned()
         .collect();
+    // A kept window CodexBar stopped sending is last-known data: it never
+    // ranks as the provider's live worst window.
     let worst = windows
         .iter()
-        .filter(|window| window.usage_known && !window.timing.expired)
+        .filter(|window| {
+            window.usage_known && !window.timing.expired && window.last_known_at.is_none()
+        })
         .min_by_key(|window| window.remaining_percent);
     let state = if metric.error.is_some() {
         ProviderState::Error

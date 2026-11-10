@@ -210,7 +210,7 @@ pub(crate) fn worst_window(metric: &ProviderMetric) -> Option<Candidate<'_>> {
     for extra in metric
         .extra_rate_windows
         .iter()
-        .filter(|extra| extra.usage_known)
+        .filter(|extra| extra.is_live())
     {
         if let (Some(used), Some(remaining)) = (extra.used_percent, extra.remaining_percent) {
             select(

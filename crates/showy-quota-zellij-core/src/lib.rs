@@ -18,9 +18,10 @@ pub mod state;
 pub mod template;
 
 pub use codexbar::{
-    carry_last_known_usage, carry_missing_extra_windows, is_errored, parse_provider_config_payload,
-    parse_usage_payload, parse_usage_payload_indexed, payload_has_renderable_provider,
-    provider_ids_from_records, valid_provider_id, ProviderConfigError, ProviderRecord,
+    carry_last_known_usage, carry_missing_extra_windows, drop_kept_extra_windows, is_errored,
+    parse_provider_config_payload, parse_usage_payload, parse_usage_payload_indexed,
+    payload_has_renderable_provider, provider_ids_from_records, valid_provider_id,
+    ProviderConfigError, ProviderRecord,
 };
 pub use config::RenderConfig;
 pub use linux_bar::{emit_linux_click, emit_polybar, emit_waybar, LinuxBarOptions};

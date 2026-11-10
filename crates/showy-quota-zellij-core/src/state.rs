@@ -743,6 +743,22 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_extra_window_is_marked_and_never_the_live_worst_window() {
+        // Grok Bot (10 % left) is the worst window while CodexBar sends it;
+        // kept after CodexBar stopped sending it, Auto (80 % left) is.
+        let mut payload = cursor_payload();
+        payload[0]["usage"]["extraRateWindows"][0]["showyQuotaLastKnownAt"] = json!(NOW - 600);
+        let state = state(&source(payload), &config(), &settings());
+        let cursor = presented(&state, "cursor");
+        let grok = &cursor["windows"][2];
+        assert_eq!(grok["lastKnownAt"], NOW - 600);
+        assert_eq!(grok["remainingPercent"], 10, "last-known value");
+        assert!(grok["timeLeftFraction"].is_null(), "no pace on old data");
+        assert_eq!(cursor["worstWindow"], "primary");
+        assert!(cursor["windows"][0]["lastKnownAt"].is_null());
+    }
+
+    #[test]
     fn per_window_thresholds_decide_severity() {
         let mut config = config();
         config.window_thresholds.insert(

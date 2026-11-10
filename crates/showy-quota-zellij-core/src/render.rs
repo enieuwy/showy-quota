@@ -2103,7 +2103,8 @@ impl<'a> Lane<'a> {
 
     fn from_named(named: &'a NamedWindow, config: &RenderConfig, stale: bool) -> Lane<'a> {
         match named.window.as_ref() {
-            Some(window) if named.usage_known != Some(false) => {
+            // A kept window (see `has_known_extra_usage`) reads as unknown.
+            Some(window) if named.usage_known != Some(false) && named.last_known_at.is_none() => {
                 Lane::from_window(window, config, stale)
             }
             _ => Lane {
@@ -2314,9 +2315,14 @@ fn pool_families<'a>(
     families
 }
 
-/// True when an extra carries a numeric, measured usage value.
+/// True when an extra carries a numeric, measured usage value that CodexBar
+/// still sends. The terminal strips have no per-window stale style, so a
+/// window the fetcher kept after CodexBar stopped sending it
+/// (`showyQuotaLastKnownAt`) reads as unknown there, like a `usageKnown:false`
+/// placeholder: an empty lane, never last-known numbers drawn as live.
 fn has_known_extra_usage(named: &NamedWindow) -> bool {
     named.usage_known != Some(false)
+        && named.last_known_at.is_none()
         && named
             .window
             .as_ref()
@@ -2575,7 +2581,7 @@ fn named_window(named: &NamedWindow) -> UsageWindow {
         reset_description: None,
         window_minutes: None,
     });
-    if named.usage_known == Some(false) {
+    if !has_known_extra_usage(named) {
         window.used_percent = None;
     }
     window

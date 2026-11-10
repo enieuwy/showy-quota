@@ -616,8 +616,11 @@ pub const LAST_KNOWN_AT_KEY: &str = "showyQuotaLastKnownAt";
 /// stamp. A window is dropped once it is over: its reset has passed, or,
 /// without a parseable reset, one window length after the stamp. Only a
 /// fresh record that measured usage gains windows; one that measured nothing
-/// takes the whole previous usage ([`carry_last_known_usage`]). Returns
-/// whether any window was carried.
+/// takes the whole previous usage ([`carry_last_known_usage`]). The result
+/// never grows past the larger of the two records CodexBar sent (plus the
+/// new stamps): disjoint ids cannot add up past the payload cap, and a
+/// record that would has nothing carried. Returns whether any window was
+/// carried.
 pub fn carry_missing_extra_windows(
     fresh: &mut serde_json::Value,
     previous: &serde_json::Value,
@@ -655,6 +658,7 @@ pub fn carry_missing_extra_windows(
         .flatten()
         .filter_map(|extra| extra.get("id")?.as_str().map(str::to_owned))
         .collect();
+    let mut new_stamps = 0usize;
     let carried: Vec<serde_json::Value> = previous_extras
         .iter()
         .filter_map(|extra| {
@@ -679,6 +683,9 @@ pub fn carry_missing_extra_windows(
                 return None;
             }
             let mut kept = extra.clone();
+            if window.last_known_at.is_none() {
+                new_stamps += 1;
+            }
             kept.as_object_mut()?
                 .insert(LAST_KNOWN_AT_KEY.to_owned(), last_known_at.into());
             Some(kept)
@@ -687,6 +694,20 @@ pub fn carry_missing_extra_windows(
     if carried.is_empty() {
         return false;
     }
+    let size =
+        |value: &serde_json::Value| serde_json::to_vec(value).map_or(usize::MAX, |b| b.len());
+    // `,"showyQuotaLastKnownAt":<epoch>` is at most this many bytes.
+    const STAMP_BYTES: usize = 48;
+    let limit = size(fresh)
+        .max(size(previous))
+        .saturating_add(new_stamps.saturating_mul(STAMP_BYTES));
+    let mut grown = fresh.clone();
+    let Some(usage) = grown
+        .get_mut("usage")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return false;
+    };
     let extras = usage
         .entry("extraRateWindows")
         .or_insert_with(|| serde_json::Value::Array(Vec::new()));
@@ -694,7 +715,26 @@ pub fn carry_missing_extra_windows(
         *extras = serde_json::Value::Array(Vec::new());
     }
     extras.as_array_mut().unwrap().extend(carried);
+    if size(&grown) > limit {
+        return false;
+    }
+    *fresh = grown;
     true
+}
+
+/// Remove every extra window the fetcher kept ([`LAST_KNOWN_AT_KEY`]) from a
+/// raw record, leaving what CodexBar itself sent. Returns whether any went.
+/// Kept windows give way first when a payload would pass the size cap.
+pub fn drop_kept_extra_windows(record: &mut serde_json::Value) -> bool {
+    let Some(extras) = record
+        .pointer_mut("/usage/extraRateWindows")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return false;
+    };
+    let before = extras.len();
+    extras.retain(|extra| extra.get(LAST_KNOWN_AT_KEY).is_none());
+    extras.len() != before
 }
 
 /// Shared provider-id predicate, byte-for-byte with the shell's
@@ -880,6 +920,37 @@ mod tests {
             now + 7_000
         ));
         assert!(late["usage"]["extraRateWindows"].is_null());
+    }
+
+    #[test]
+    fn carried_windows_never_grow_a_record_past_the_larger_one_codexbar_sent() {
+        let now = 1_700_000_000;
+        let big = |id: &str| {
+            serde_json::json!({"id": id, "title": "x".repeat(4_000),
+                "window": {"usedPercent": 10, "resetsAt": "2099-01-01T00:00:00Z", "windowMinutes": 10080}})
+        };
+        // Disjoint ids each fit alone; together they would double the record.
+        let mut previous = cursor_without_grok();
+        previous["usage"]["extraRateWindows"] = serde_json::json!([big("a")]);
+        let mut fresh = cursor_without_grok();
+        fresh["usage"]["extraRateWindows"] = serde_json::json!([big("b")]);
+        let before = fresh.clone();
+        assert!(!carry_missing_extra_windows(
+            &mut fresh,
+            &previous,
+            now - 600,
+            now
+        ));
+        assert_eq!(fresh, before, "nothing carried, nothing changed");
+
+        // The ordinary case, a window CodexBar dropped, fits and is kept.
+        let mut dropped = cursor_without_grok();
+        assert!(carry_missing_extra_windows(
+            &mut dropped,
+            &previous,
+            now - 600,
+            now
+        ));
     }
 
     #[test]

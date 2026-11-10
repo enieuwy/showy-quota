@@ -1,10 +1,10 @@
 use crate::codexbar::MAX_USAGE_JSON_BYTES;
 use crate::palette::hex_to_rgb;
 use crate::{
-    carry_last_known_usage, carry_missing_extra_windows, parse_provider_config_payload,
-    parse_usage_payload, parse_usage_payload_indexed, payload_has_renderable_provider,
-    provider_ids_from_records, render_zellij, valid_provider_id, Freshness, ProviderConfigError,
-    ProviderRecord, RenderConfig, RenderOptions,
+    carry_last_known_usage, carry_missing_extra_windows, drop_kept_extra_windows,
+    parse_provider_config_payload, parse_usage_payload, parse_usage_payload_indexed,
+    payload_has_renderable_provider, provider_ids_from_records, render_zellij, valid_provider_id,
+    Freshness, ProviderConfigError, ProviderRecord, RenderConfig, RenderOptions,
 };
 use std::collections::BTreeMap;
 
@@ -233,6 +233,10 @@ pub struct State {
     // Per-provider fallback state: tracks in-flight commands and last-known
     // good records so one provider's failure never blocks the others.
     pub provider_states: BTreeMap<String, ProviderFallbackState>,
+    /// The payload size the host publishes at most (the native fetcher's
+    /// `SHOWY_QUOTA_MAX_USAGE_JSON_BYTES`, never above the parser's cap).
+    /// Kept extra windows give way first when a payload would pass it.
+    pub max_payload_bytes: usize,
     // Stale-serve build gate. `serve_build_version` is the version reported by
     // the running serve's /health (None for a pre-#1703 serve that omits it);
     // `ondisk_version` is the installed binary's version from a periodic
@@ -319,6 +323,7 @@ impl Default for State {
             discovery_failed_at: None,
             discovery_failure_backoff_seconds: PROVIDER_DISCOVERY_BACKOFF_SECONDS_DEFAULT,
             provider_states: BTreeMap::new(),
+            max_payload_bytes: MAX_USAGE_JSON_BYTES,
             serve_build_version: None,
             ondisk_version: None,
             ondisk_version_checked_at: None,
@@ -1532,7 +1537,8 @@ impl State {
         // placeholder) keeps the last-known usage and its measurement time,
         // so the provider goes stale in place instead of vanishing. An answer
         // that measured usage keeps each extra window it no longer sends,
-        // stamped stale, the same way.
+        // stamped stale, the same way; the publish below drops kept windows
+        // first if the payload would pass the cap.
         let mut record = record;
         let carried = match (record.as_mut(), entry.last_record.as_ref()) {
             (Some(fresh), Some(previous)) => {
@@ -1650,18 +1656,33 @@ impl State {
         // Emit records in the eligible inventory's order so the bar's
         // provider sequence stays deterministic. Do not append leftovers:
         // anything outside `eligible` is stale, disabled, or excluded.
-        let mut array: Vec<serde_json::Value> = Vec::new();
-        for provider in eligible {
-            if let Some(state) = self.provider_states.get(&provider) {
-                if let Some(record) = state.last_record.as_ref() {
-                    array.push(record.clone());
+        let build = |states: &BTreeMap<String, ProviderFallbackState>| {
+            let array: Vec<serde_json::Value> = eligible
+                .iter()
+                .filter_map(|provider| states.get(provider)?.last_record.clone())
+                .collect();
+            serde_json::to_vec(&serde_json::Value::Array(array)).ok()
+        };
+        let Some(mut bytes) = build(&self.provider_states) else {
+            return false;
+        };
+        // Kept extra windows give way first: when the payload would pass the
+        // cap, drop them from every stored record (so baselines match what
+        // is published) and build it again.
+        if bytes.len() > self.max_payload_bytes.min(MAX_USAGE_JSON_BYTES) {
+            let mut dropped = false;
+            for state in self.provider_states.values_mut() {
+                if let Some(record) = state.last_record.as_mut() {
+                    dropped |= drop_kept_extra_windows(record);
                 }
             }
+            if dropped {
+                let Some(rebuilt) = build(&self.provider_states) else {
+                    return false;
+                };
+                bytes = rebuilt;
+            }
         }
-        let bytes = match serde_json::to_vec(&serde_json::Value::Array(array)) {
-            Ok(bytes) => bytes,
-            Err(_) => return false,
-        };
         let previous_output = self.last_output.clone();
         if self.accept_payload(bytes, Source::Cli) {
             self.last_cli_fetch_seconds = Some(now);
@@ -1845,6 +1866,9 @@ impl State {
         // under this provider's id.
         let measured_at = self.now;
         let mut any_carried = false;
+        // Records that hold kept extra windows, from either carry: the first
+        // growth to give up when the payload would pass a limit.
+        let mut holds_kept: Vec<(usize, String)> = Vec::new();
         for (index, record) in &indexed {
             if !valid_provider_id(&record.provider) {
                 continue;
@@ -1866,6 +1890,17 @@ impl State {
                     (Some(previous), Some(previous_at))
                         if carry_missing_extra_windows(value, previous, previous_at as i64, measured_at as i64)
                 );
+            let holds = value
+                .pointer("/usage/extraRateWindows")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|extras| {
+                    extras
+                        .iter()
+                        .any(|extra| extra.get(crate::codexbar::LAST_KNOWN_AT_KEY).is_some())
+                });
+            if (carried || kept_extras) && holds {
+                holds_kept.push((*index, record.provider.clone()));
+            }
             any_carried |= carried || kept_extras;
             entry.last_record = Some(value.clone());
             if !carried {
@@ -1877,7 +1912,35 @@ impl State {
             return payload;
         }
         // Restoring older usage can grow the array; never publish past the
-        // parser's cap, or every later accept would fail to parse.
+        // parser's cap, or every later accept would fail to parse. Kept extra
+        // windows also stay within the host's own (possibly smaller) limit.
+        let limit = if holds_kept.is_empty() {
+            MAX_USAGE_JSON_BYTES
+        } else {
+            self.max_payload_bytes.min(MAX_USAGE_JSON_BYTES)
+        };
+        if let Ok(bytes) = serde_json::to_vec(&value) {
+            if bytes.len() <= limit {
+                return bytes;
+            }
+        }
+        // Too large: give up the kept extra windows, in the payload and in
+        // the stored baselines alike, so the next carry starts from what
+        // was published.
+        if let Some(array) = value.as_array_mut() {
+            for (index, provider) in holds_kept {
+                if let Some(slot) = array.get_mut(index) {
+                    drop_kept_extra_windows(slot);
+                }
+                if let Some(record) = self
+                    .provider_states
+                    .get_mut(&provider)
+                    .and_then(|entry| entry.last_record.as_mut())
+                {
+                    drop_kept_extra_windows(record);
+                }
+            }
+        }
         match serde_json::to_vec(&value) {
             Ok(bytes) if bytes.len() <= MAX_USAGE_JSON_BYTES => bytes,
             _ => payload,
@@ -3968,6 +4031,70 @@ mod tests {
     }
 
     #[test]
+    fn cli_publish_drops_kept_extra_windows_before_passing_the_cap() {
+        use serde_json::json;
+        let window =
+            json!({"usedPercent": 20, "resetsAt": "2099-01-31T00:00:00Z", "windowMinutes": 44640});
+        let kept = json!({"id": "a", "title": "x".repeat(MAX_USAGE_JSON_BYTES * 3 / 5),
+            "showyQuotaLastKnownAt": 1_000,
+            "window": {"usedPercent": 40, "resetsAt": "2099-01-07T00:00:00Z", "windowMinutes": 10080}});
+        // Cursor holds a big kept window; Claude then grows on its own
+        // (no carry of its own): kept windows give way.
+        let mut state = State {
+            source: Source::Cli,
+            discovered_providers: vec!["cursor".to_string(), "claude".to_string()],
+            discovered_providers_at: Some(now_seconds()),
+            ..State::default()
+        };
+        let cursor = state.provider_states.entry("cursor".into()).or_default();
+        cursor.last_record = Some(json!({"provider": "cursor", "usage": {
+            "primary": window, "extraRateWindows": [kept]}}));
+        cursor.last_record_seconds = Some(1_000.0);
+        let claude = state.provider_states.entry("claude".into()).or_default();
+        claude.in_flight = true;
+        claude.active_attempt_token = Some("provider-1".into());
+        let big = serde_json::to_vec(&json!([{"provider": "claude", "usage": {
+            "primary": window,
+            "extraRateWindows": [{"id": "b", "title": "y".repeat(MAX_USAGE_JSON_BYTES * 3 / 5),
+                "window": {"usedPercent": 10, "resetsAt": "2099-01-07T00:00:00Z", "windowMinutes": 10080}}]}}]))
+        .unwrap();
+
+        state.handle_provider_fallback_result("claude", Some("provider-1"), Some(0), big);
+
+        let published = state.last_payload.as_deref().expect("published");
+        assert!(published.len() <= MAX_USAGE_JSON_BYTES);
+        let published: serde_json::Value = serde_json::from_slice(published).unwrap();
+        let record = |id: &str| {
+            published
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|record| record["provider"] == id)
+                .unwrap_or_else(|| panic!("{id} published"))
+                .clone()
+        };
+        assert_eq!(
+            record("cursor")["usage"]["extraRateWindows"],
+            json!([]),
+            "the kept window gave way"
+        );
+        assert_eq!(
+            record("claude")["usage"]["extraRateWindows"][0]["id"],
+            "b",
+            "the fresh one stays"
+        );
+        let stored = state.provider_states["cursor"]
+            .last_record
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            stored["usage"]["extraRateWindows"],
+            json!([]),
+            "the baseline matches"
+        );
+    }
+
+    #[test]
     fn serve_offline_placeholder_keeps_last_known_usage_beside_healthy_providers() {
         let good = antigravity_quad_record();
         let codex = serde_json::json!({"provider":"codex","usage":{"primary":{"usedPercent":10,"windowMinutes":300}}});
@@ -4031,6 +4158,94 @@ mod tests {
             );
         }
         assert!(!state.provider_states.contains_key("bad/id"));
+    }
+
+    #[test]
+    fn kept_extra_windows_respect_the_hosts_smaller_payload_limit() {
+        use serde_json::json;
+        let extra = |id: &str| {
+            json!({"id": id, "title": "x".repeat(1_000),
+                "window": {"usedPercent": 40, "resetsAt": "2099-01-07T00:00:00Z", "windowMinutes": 10080}})
+        };
+        let live = |provider: &str, extras: serde_json::Value| {
+            json!({"provider": provider, "usage": {
+                "primary": {"usedPercent": 20, "resetsAt": "2099-01-31T00:00:00Z", "windowMinutes": 44640},
+                "extraRateWindows": extras}})
+        };
+        let first = serde_json::to_vec(&json!([live("cursor", json!([extra("a")]))])).unwrap();
+        let second = serde_json::to_vec(&json!([
+            live("cursor", json!([])),
+            live("claude", json!([extra("b")])),
+        ]))
+        .unwrap();
+        // Each payload fits 2 KiB; with the kept window it would not.
+        let mut state = State {
+            max_payload_bytes: 2_048,
+            ..State::default()
+        };
+        state.set_time(1_000.0);
+        state.seed_provider_states_from_payload(&parse_usage_payload(&first).unwrap(), first);
+        state.set_time(2_000.0);
+        let published = state.seed_provider_states_from_payload(
+            &parse_usage_payload(&second).unwrap(),
+            second.clone(),
+        );
+        assert_eq!(published, second, "the payload CodexBar sent, nothing kept");
+        let stored = state.provider_states["cursor"]
+            .last_record
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            stored["usage"]["extraRateWindows"],
+            json!([]),
+            "the baseline matches"
+        );
+    }
+
+    #[test]
+    fn serve_drops_kept_extra_windows_that_would_pass_the_payload_cap() {
+        use serde_json::json;
+        let big_extra = |id: &str| {
+            json!({"id": id, "title": "x".repeat(MAX_USAGE_JSON_BYTES * 3 / 5),
+                "window": {"usedPercent": 40, "resetsAt": "2099-01-07T00:00:00Z", "windowMinutes": 10080}})
+        };
+        let live = |provider: &str, extras: serde_json::Value| {
+            json!({"provider": provider, "usage": {
+                "primary": {"usedPercent": 20, "resetsAt": "2099-01-31T00:00:00Z", "windowMinutes": 44640},
+                "extraRateWindows": extras}})
+        };
+        let first = serde_json::to_vec(&json!([live("cursor", json!([big_extra("a")]))])).unwrap();
+        // Cursor drops its big window while another provider sends one as big:
+        // each payload fits alone, the carry would not.
+        let second = serde_json::to_vec(&json!([
+            live("cursor", json!([])),
+            live("claude", json!([big_extra("b")])),
+        ]))
+        .unwrap();
+        let mut state = State::default();
+        state.set_time(1_000.0);
+        state.seed_provider_states_from_payload(&parse_usage_payload(&first).unwrap(), first);
+        state.set_time(2_000.0);
+        let published = state.seed_provider_states_from_payload(
+            &parse_usage_payload(&second).unwrap(),
+            second.clone(),
+        );
+        assert!(published.len() <= MAX_USAGE_JSON_BYTES);
+        let published: serde_json::Value = serde_json::from_slice(&published).unwrap();
+        assert_eq!(
+            published[0]["usage"]["extraRateWindows"],
+            json!([]),
+            "nothing kept"
+        );
+        let stored = state.provider_states["cursor"]
+            .last_record
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            stored["usage"]["extraRateWindows"],
+            json!([]),
+            "the baseline matches"
+        );
     }
 
     #[test]

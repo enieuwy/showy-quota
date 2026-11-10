@@ -451,13 +451,15 @@ fn family_unit(
             last_known_at: None,
         },
     };
-    let ring_empty = ring.remaining == 0 && !ring.unknown;
+    // Last-known data never claims a live empty window.
+    let ring_empty = ring.remaining == 0 && !ring.unknown && ring.last_known_at.is_none();
     // A bar is blocked when the ring or a longer bar (later: bars run
     // shortest first) is empty. Breakdown parts neither block nor dim: they
     // are the ring's own window. Stale data never claims a blocked state.
     if !tick.stale {
         for index in 0..all_bars.len() {
-            if all_bars[index].breakdown {
+            // Breakdown parts and kept windows (old data) are never blocked.
+            if all_bars[index].breakdown || all_bars[index].last_known_at.is_some() {
                 continue;
             }
             let blocked = ring_empty || all_bars[index + 1..].iter().any(blocks);
@@ -586,7 +588,7 @@ fn family_unit(
 /// An empty, known, time-window bar (not a breakdown part) blocks every
 /// shorter window.
 fn blocks(window: &RingWindow) -> bool {
-    !window.breakdown && !window.unknown && window.remaining == 0
+    !window.breakdown && !window.unknown && window.last_known_at.is_none() && window.remaining == 0
 }
 
 /// Fill each stale unit's popup row: `whole_age` (seconds) for a stale
@@ -1122,6 +1124,35 @@ mod tests {
             "{}",
             units[1].note
         );
+    }
+
+    #[test]
+    fn a_kept_empty_pool_ring_blocks_nothing() {
+        // Gemini's weekly is kept (CodexBar stopped sending it) at 0 % left:
+        // last-known data cannot block the live Gemini 5h bar.
+        let payload = format!(
+            r#"[{{"provider":"antigravity","usage":{{
+                "primary":{{"usedPercent":40.0,"resetsAt":"{}","windowMinutes":300}},
+                "extraRateWindows":[
+                    {{"id":"antigravity-quota-summary-gemini-5h","title":"Gemini 5-hour",
+                      "window":{{"usedPercent":40.0,"resetsAt":"{}","windowMinutes":300}}}},
+                    {{"id":"antigravity-quota-summary-gemini-weekly","title":"Gemini weekly",
+                      "showyQuotaLastKnownAt":{},
+                      "window":{{"usedPercent":100.0,"resetsAt":"{}","windowMinutes":10080}}}}
+                ]}}}}]"#,
+            reset_at(109),
+            reset_at(109),
+            NOW - 600,
+            reset_at(8000)
+        );
+        let units = units(&payload);
+        let gemini = &units[0];
+        assert_eq!(gemini.unit, "antigravity.g");
+        assert_eq!(gemini.ring.last_known_at, Some(NOW - 600));
+        assert_eq!(gemini.ring.expected, None);
+        assert!(!gemini.bars[0].blocked, "the live 5h bar stays usable");
+        assert!(gemini.bars[0].expected.is_some(), "and keeps its pace");
+        assert!(!gemini.label.starts_with(REFILL_GLYPH), "{}", gemini.label);
     }
 
     fn commandcode(five_used: f64, week_used: f64, month_used: f64) -> String {

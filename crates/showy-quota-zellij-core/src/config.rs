@@ -375,7 +375,8 @@ impl RenderConfig {
             if let Some(window) = usage
                 .extra_rate_windows
                 .iter()
-                .filter(|named| named.usage_known != Some(false))
+                // A kept window CodexBar stopped sending is not a live slot.
+                .filter(|named| named.usage_known != Some(false) && named.last_known_at.is_none())
                 .filter_map(|named| named.window.as_ref())
                 .find(|window| window.used_percent.is_some_and(f64::is_finite))
             {
