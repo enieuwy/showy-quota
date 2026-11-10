@@ -252,6 +252,7 @@
         "title": {"type": "string"},
         "pool": {"type": ["string", "null"]},
         "poolName": {"type": ["string", "null"]},
+        "logo": {"description": "The unit's logo file, the one the SketchyBar ring draws: the provider's ProviderIcon-<id>.svg, or the one an @id SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS entry names; null when there is none. Optional for older producers.", "type": ["string", "null"]},
         "ring": {"$ref": "#/$defs/presentedRingWindow"},
         "bars": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/presentedRingWindow"}},
         "label": {"type": "string"},

@@ -457,7 +457,8 @@ fn provider_lanes(record: &ProviderRecord, config: &RenderConfig) -> [Option<Lan
             .rposition(Option::is_some)
             .map_or(0, |last| last + 1);
         let selected = config.selected_extras(&record.provider, &usage.extra_rate_windows);
-        for (lane, extra) in lanes[first_free..].iter_mut().zip(selected) {
+        for (lane, selected) in lanes[first_free..].iter_mut().zip(selected) {
+            let extra = selected.window;
             *lane = Some(if extra.usage_known == Some(false) {
                 Lane {
                     rem: 0,

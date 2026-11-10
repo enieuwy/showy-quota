@@ -117,6 +117,16 @@ pub struct RenderConfig {
     pub codexbar_resources: String,
 }
 
+/// One `extraRateWindows` entry `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects.
+#[derive(Debug, Clone)]
+pub struct SelectedExtra<'a> {
+    pub window: &'a crate::codexbar::NamedWindow,
+    /// The entry's `@id`: the ring body draws the window as its own unit with
+    /// CodexBar's `ProviderIcon-<id>.svg` as the logo. The rows body has no
+    /// per-lane logo and ignores it.
+    pub logo: Option<String>,
+}
+
 include!("config_generated.rs");
 include!("themes_generated.rs");
 
@@ -252,15 +262,24 @@ impl RenderConfig {
     /// limits (model sub-limits, other plans, overage), never copies of the
     /// positional slots, so no window/reset comparison is involved and reset
     /// jitter cannot change the result. An extra whose window a visibility
-    /// filter removed, or that carries no `usedPercent`, is not drawn.
+    /// filter removed, or that carries no `usedPercent`, is not drawn. An
+    /// entry's `@id` suffix names a CodexBar logo (`ProviderIcon-<id>.svg`);
+    /// an `@` part that is not a valid id is ignored.
     pub fn selected_extras<'a>(
         &self,
         provider: &str,
         extras: &'a [crate::codexbar::NamedWindow],
-    ) -> Vec<&'a crate::codexbar::NamedWindow> {
-        let mut selected: Vec<&'a crate::codexbar::NamedWindow> = Vec::new();
+    ) -> Vec<SelectedExtra<'a>> {
+        let mut selected: Vec<SelectedExtra<'a>> = Vec::new();
         for entry in &self.sketchybar_extra_windows {
-            let Some(pattern) = entry
+            let (selector, logo) = match entry.trim().split_once('@') {
+                Some((selector, logo)) => (
+                    selector,
+                    Some(logo.trim()).filter(|logo| crate::codexbar::valid_provider_id(logo)),
+                ),
+                None => (entry.trim(), None),
+            };
+            let Some(pattern) = selector
                 .trim()
                 .strip_prefix(provider)
                 .and_then(|rest| rest.strip_prefix('.'))
@@ -279,9 +298,12 @@ impl RenderConfig {
                     .is_some_and(|window| window.used_percent.is_some());
                 if measured
                     && extra.id.as_deref().is_some_and(matches)
-                    && !selected.iter().any(|seen| std::ptr::eq(*seen, extra))
+                    && !selected.iter().any(|seen| std::ptr::eq(seen.window, extra))
                 {
-                    selected.push(extra);
+                    selected.push(SelectedExtra {
+                        window: extra,
+                        logo: logo.map(str::to_owned),
+                    });
                 }
             }
         }

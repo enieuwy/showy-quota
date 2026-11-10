@@ -95,18 +95,23 @@ pub struct RingBanked {
     pub note: String,
 }
 
-/// One ring on the strip: `provider`, or `provider.g` / `provider.c` pools.
+/// One ring on the strip: `provider`, an Antigravity pool (`antigravity.g`),
+/// or a selected extra window drawn as its own unit (`cursor.p0`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RingUnit {
-    /// Item id segment: the provider, or an Antigravity pool (`antigravity.g`).
+    /// Item id segment: the provider, an Antigravity pool (`antigravity.g`),
+    /// or a selected extra window's own unit (`cursor.p0`).
     pub unit: String,
     pub provider: String,
     pub title: String,
-    /// Antigravity pool letter (`G` / `C`).
+    /// Pool letter badge (`G` / `C`); none when [`Self::logo`] replaces it.
     pub pool: Option<char>,
     /// The pool's own name (`Gemini`, `Claude + GPT`, `Grok Bot`) when the
     /// unit is a model pool rather than the provider's main windows.
     pub pool_name: Option<String>,
+    /// CodexBar icon id drawn in place of the provider's logo (`grok`), from
+    /// a `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` entry's `@id`.
+    pub logo: Option<String>,
     pub ring: RingWindow,
     /// Shorter windows, shortest first; at most two (three slots exist).
     pub bars: Vec<RingWindow>,
@@ -233,24 +238,64 @@ fn provider_units(
         }
     }
     let mut windows = positional_windows(prepared);
+    // A selected extra is a bar of the provider's unit while one of the
+    // unit's three places (the ring and two bars) is free; positional
+    // windows take them first. Otherwise, or when its entry names a logo, it
+    // draws as its own unit beside the provider's. The choice depends on the
+    // window count and the setting only, never on resets.
+    let mut own: Vec<(RawWindow, String, Option<String>)> = Vec::new();
     if let Some(usage) = record.usage.as_ref() {
-        windows.extend(
-            config
-                .selected_extras(&record.provider, &usage.extra_rate_windows)
-                .into_iter()
-                .filter_map(|extra| extra_window(prepared, extra)),
-        );
+        for selected in config.selected_extras(&record.provider, &usage.extra_rate_windows) {
+            let Some(raw) = extra_window(prepared, selected.window) else {
+                continue;
+            };
+            if selected.logo.is_none() && windows.len() < UNIT_WINDOWS {
+                windows.push(raw);
+            } else {
+                let title = selected
+                    .window
+                    .title
+                    .as_deref()
+                    .map(sanitize_field)
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or_else(|| raw.title.clone());
+                own.push((raw, title, selected.logo));
+            }
+        }
     }
-    vec![family_unit(
+    let provider_name = display_name(&record.provider);
+    let mut units = vec![family_unit(
         &record.provider,
-        &display_name(&record.provider),
+        &provider_name,
         None,
         windows,
         prepared,
         config,
         tick,
-    )]
+    )];
+    for (index, (mut raw, title, logo)) in own.into_iter().enumerate() {
+        // Its own unit's ring, not an extra beside other windows.
+        raw.extra = false;
+        let mut unit = family_unit(
+            &format!("{}.p{index}", record.provider),
+            &format!("{provider_name} · {title}"),
+            logo.is_none().then(|| family_label(Some(&title))),
+            vec![raw],
+            prepared,
+            config,
+            tick,
+        );
+        unit.pool_name = Some(title);
+        unit.logo = logo;
+        // Banked resets belong to the provider's main limit.
+        unit.banked = None;
+        units.push(unit);
+    }
+    units
 }
+
+/// The ring and its two bars: the windows one unit can draw.
+const UNIT_WINDOWS: usize = 3;
 
 /// A selected extra window as a bar of its provider’s unit.
 fn extra_window(prepared: &PreparedProvider, extra: &NamedWindow) -> Option<RawWindow> {
@@ -482,6 +527,7 @@ fn family_unit(
         title: title.to_owned(),
         pool,
         pool_name: None,
+        logo: None,
         ring,
         bars,
         label,
@@ -739,6 +785,7 @@ fn error_unit(
         title: display_name(&record.provider),
         pool: None,
         pool_name: None,
+        logo: None,
         ring: RingWindow {
             policy: config.policy(&record.provider, "", None),
             severity: config
@@ -1448,5 +1495,95 @@ mod tests {
             let units = ring_units(payload.as_bytes(), &cfg, NOW, options()).expect("units");
             assert_eq!(units[0].bars.len(), usize::from(drawn), "{entry}");
         }
+    }
+
+    /// Cursor's shape: three month windows fill the ring and both bars.
+    const CURSOR_WITH_GROK: &str = r#"[{"provider":"cursor",
+        "rateWindowLabels":{"primary":"Total","secondary":"Cursor","tertiary":"Third Party"},
+        "usage":{
+        "primary":{"usedPercent":40.0,"resetsAt":"2026-08-30T00:00:00Z","windowMinutes":44640},
+        "secondary":{"usedPercent":50.0,"resetsAt":"2026-08-30T00:00:00Z","windowMinutes":44640},
+        "tertiary":{"usedPercent":30.0,"resetsAt":"2026-08-30T00:00:00Z","windowMinutes":44640},
+        "extraRateWindows":[{"id":"cursor-grok-bot","title":"Grok Bot",
+            "window":{"usedPercent":10.0,"resetsAt":"2026-08-12T00:00:00Z","windowMinutes":10080}}]}}]"#;
+
+    type UnitReading = (String, usize, String, Option<char>, Option<String>);
+
+    fn cursor_units(entry: &str) -> Vec<UnitReading> {
+        let cfg = RenderConfig {
+            sketchybar_extra_windows: vec![entry.into()],
+            ..config()
+        };
+        ring_units(CURSOR_WITH_GROK.as_bytes(), &cfg, NOW, options())
+            .expect("units")
+            .into_iter()
+            .map(|unit| {
+                (
+                    unit.unit,
+                    unit.bars.len(),
+                    unit.ring.title,
+                    unit.pool,
+                    unit.logo,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_selected_extra_with_no_free_place_draws_as_its_own_unit() {
+        let cursor = ("cursor".to_owned(), 2, "Total".to_owned(), None, None);
+        let grok = |pool, logo: Option<&str>| {
+            (
+                "cursor.p0".to_owned(),
+                0,
+                "Grok Bot".to_owned(),
+                pool,
+                logo.map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            cursor_units("cursor.cursor-grok-bot"),
+            vec![cursor.clone(), grok(Some('G'), None)],
+            "never dropped: its own unit with a letter badge"
+        );
+        assert_eq!(
+            cursor_units("cursor.cursor-grok-bot@grok"),
+            vec![cursor.clone(), grok(None, Some("grok"))],
+            "a logo replaces the badge"
+        );
+        assert_eq!(
+            cursor_units("cursor.cursor-grok-bot@../grok"),
+            vec![cursor, grok(Some('G'), None)],
+            "an invalid logo id is ignored"
+        );
+    }
+
+    #[test]
+    fn a_logo_entry_draws_its_own_unit_even_with_a_free_place() {
+        let cfg = RenderConfig {
+            sketchybar_extra_windows: vec!["claude.claude-weekly-scoped-*@claude".into()],
+            ..config()
+        };
+        let units = ring_units(
+            claude_with_fable(None, 5.0, 40.0, 0).as_bytes(),
+            &cfg,
+            NOW,
+            options(),
+        )
+        .expect("units");
+        let readings: Vec<_> = units
+            .iter()
+            .map(|unit| {
+                (
+                    unit.unit.as_str(),
+                    unit.ring.title.as_str(),
+                    unit.bars.len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            readings,
+            vec![("claude", "Weekly", 0), ("claude.p0", "Fable only", 0)]
+        );
     }
 }

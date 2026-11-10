@@ -97,7 +97,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   after the positional ones; the ring draws it as a bar of its provider's
   unit with its own pace knob. It dims when the ring or a longer positional
   window is empty, and it never dims another window. Setting order decides
-  which windows fit.
+  which windows take the free places. In the ring, a selected window with no
+  free place draws as its own unit (`cursor.p0`) with a letter badge, so
+  Cursor's Grok Bot is never dropped. An `@id` suffix
+  (`cursor.cursor-grok-bot@grok`) always draws the window as its own unit,
+  with CodexBar's `ProviderIcon-<id>.svg` as its logo in place of the badge.
 
 ### Changed
 - **The standalone Zellij plugin now requires Zellij 0.45.1 or newer.**

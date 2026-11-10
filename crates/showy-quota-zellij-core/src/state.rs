@@ -212,10 +212,15 @@ struct PresentedRing {
     name: String,
     /// SketchyBar's popup title (`Antigravity · G = Gemini pool`).
     title: String,
-    /// The pool letter SketchyBar badges on the ring.
+    /// The pool letter SketchyBar badges on the ring; none when [`Self::logo`]
+    /// names a logo of the unit's own.
     pool: Option<String>,
     #[serde(rename = "poolName")]
     pool_name: Option<String>,
+    /// The unit's logo file, the one SketchyBar draws on its ring: CodexBar's
+    /// `ProviderIcon-<id>.svg` for the provider, or for the `@id` a
+    /// `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` entry names.
+    logo: Option<String>,
     /// The longest window. An errored unit's ring is its last-known
     /// remaining percent, or unknown.
     ring: PresentedRingWindow,
@@ -317,12 +322,13 @@ fn presented_ring_window(window: &RingWindow, known: bool) -> PresentedRingWindo
     }
 }
 
-fn presented_ring(unit: RingUnit) -> PresentedRing {
+fn presented_ring(unit: RingUnit, config: &RenderConfig) -> PresentedRing {
     // An errored unit's ring is its last-known arc, when the cache kept one.
     let ring_known = unit
         .error
         .as_ref()
         .is_none_or(|error| error.last_remaining.is_some());
+    let logo = config.provider_logo(unit.logo.as_deref().unwrap_or(&unit.provider));
     PresentedRing {
         name: display_name(&unit.provider),
         ring: presented_ring_window(&unit.ring, ring_known),
@@ -340,6 +346,7 @@ fn presented_ring(unit: RingUnit) -> PresentedRing {
         title: unit.title,
         pool: unit.pool.map(String::from),
         pool_name: unit.pool_name,
+        logo,
         label: unit.label,
         countdown: unit.countdown,
         countdown_minutes: unit.label_minutes,
@@ -402,7 +409,10 @@ fn presented_rings(
         now_epoch,
         tz,
     );
-    units.into_iter().map(presented_ring).collect()
+    units
+        .into_iter()
+        .map(|unit| presented_ring(unit, config))
+        .collect()
 }
 
 /// The state document as one line of JSON.
@@ -1217,8 +1227,8 @@ mod tests {
         // Grok Bot is an extra window of Cursor: drawn only when
         // `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects it, as a bar of
         // Cursor's unit with its own pace, as on the strip. Two bar slots
-        // exist and positional windows fill them first, so it needs a free
-        // slot.
+        // exist and positional windows fill them first; with none free it
+        // draws as its own unit.
         let selecting = RenderConfig {
             sketchybar_extra_windows: vec!["cursor.grok-bot".into()],
             ..config()
@@ -1230,11 +1240,39 @@ mod tests {
             .iter()
             .map(|bar| bar["title"].clone())
             .collect();
-        assert_eq!(
-            full_titles,
-            vec!["Cursor", "Third Party"],
-            "no free slot behind two positional bars"
+        assert_eq!(full_titles, vec!["Cursor", "Third Party"]);
+        assert_eq!(units(&full), vec!["cursor", "cursor.p0"]);
+        let grok = ring(&full, "cursor.p0");
+        assert_eq!(grok["poolName"], "Grok Bot");
+        assert_eq!(grok["pool"], "G");
+        // An `@id` entry draws the window as its own unit with that CodexBar
+        // logo, as on the strip; the provider's unit keeps its own logo.
+        let folder =
+            std::env::temp_dir().join(format!("showy-quota-state-logo.{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        for id in ["cursor", "grok"] {
+            std::fs::write(folder.join(format!("ProviderIcon-{id}.svg")), "<svg/>").expect("logo");
+        }
+        let root = folder.to_str().expect("utf-8 path").to_owned();
+        let with_logo = state(
+            &source,
+            &RenderConfig {
+                sketchybar_extra_windows: vec!["cursor.grok-bot@grok".into()],
+                codexbar_resources: root.clone(),
+                ..config()
+            },
+            &settings(),
         );
+        std::fs::remove_dir_all(&folder).expect("cleanup");
+        assert_eq!(units(&with_logo), vec!["cursor", "cursor.p0"]);
+        assert_eq!(
+            ring(&with_logo, "cursor")["logo"],
+            format!("{root}/ProviderIcon-cursor.svg")
+        );
+        let grok = ring(&with_logo, "cursor.p0");
+        assert_eq!(grok["logo"], format!("{root}/ProviderIcon-grok.svg"));
+        assert!(grok["pool"].is_null(), "the logo replaces the letter");
+        assert_eq!(grok["poolName"], "Grok Bot");
         let roomy = self::source(json!([{
             "provider": "cursor",
             "rateWindowLabels": {"primary": "Total", "secondary": "Cursor"},

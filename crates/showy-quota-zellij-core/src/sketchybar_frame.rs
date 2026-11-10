@@ -824,8 +824,9 @@ pub fn build_ring_frame(inputs: &RingFrameInputs<'_>) -> Frame {
         .filter(|(index, unit)| *index == 0 || inputs.units[*index - 1].provider != unit.provider)
         .count();
     for unit in inputs.units {
+        // A selected extra's own unit may name another CodexBar logo.
         let icon = resolve_icon(
-            &unit.provider,
+            unit.logo.as_deref().unwrap_or(&unit.provider),
             unit.error.is_some(),
             unit.status(),
             settings,
@@ -2905,6 +2906,48 @@ mod tests {
             .map(|request| request.provider.as_str())
             .collect();
         assert_eq!(providers, ["codex", "antigravity", "mistral"]);
+    }
+
+    /// A selected extra window whose entry names `@grok` is its own unit
+    /// with CodexBar's Grok logo and no letter badge; the provider's unit
+    /// keeps its own logo.
+    #[test]
+    fn a_selected_extra_with_a_logo_draws_that_logo_without_a_badge() {
+        let env = [
+            ("SHOWY_QUOTA_SKETCHYBAR_BODY", "ring"),
+            ("SHOWY_QUOTA_SKETCHYBAR_IMAGE_CACHE", "/tmp/sb"),
+            (
+                "SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS",
+                "cursor.cursor-grok-bot@grok",
+            ),
+        ];
+        let units = ring_test_units(
+            r#"[{"provider":"cursor","usage":{
+                "primary":{"usedPercent":40.0,"resetsAt":"2023-11-30T00:00:00Z","windowMinutes":43200},
+                "extraRateWindows":[{"id":"cursor-grok-bot","title":"Grok Bot",
+                    "window":{"usedPercent":10.0,"resetsAt":"2023-11-18T00:00:00Z","windowMinutes":10080}}]}}]"#,
+            &env,
+        );
+        let frame = build_ring_frame(&RingFrameInputs {
+            units: &units,
+            settings: &settings(&env),
+            stale: false,
+            stale_age_seconds: None,
+            degraded_cli: false,
+            previous: None,
+            icons: IconSource {
+                ready: &never_ready,
+                maker: true,
+            },
+        });
+        let requested: Vec<&str> = frame
+            .icon_requests
+            .iter()
+            .map(|request| request.provider.as_str())
+            .collect();
+        assert_eq!(requested, ["cursor", "grok"]);
+        let grok = props(&frame.args, "showy_quota.cursor.p0.ring");
+        assert!(grok.contains(&"ring.marker.badge.drawing=off"), "{grok:?}");
     }
 
     #[test]

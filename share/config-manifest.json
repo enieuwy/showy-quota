@@ -1181,7 +1181,7 @@
         "shell",
         "native"
       ],
-      "description": "Extra CodexBar windows SketchyBar also draws, as provider.id entries; a trailing * matches an id prefix. Empty draws only the primary/secondary/tertiary windows.",
+      "description": "Extra CodexBar windows SketchyBar also draws, as provider.id entries; a trailing * matches an id prefix, and an @id suffix draws the window as its own ring with CodexBar's ProviderIcon-<id>.svg logo. Empty draws only the primary/secondary/tertiary windows.",
       "shell": {
         "operator": ":=",
         "default": ""

@@ -125,19 +125,28 @@ copies of the three windows, so they never replace or hide one. By default
 they do not draw. Antigravity is the exception: its pools always draw.
 
 `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects extras by `provider.id`. A
-trailing `*` matches an id prefix:
+trailing `*` matches an id prefix. An `@id` suffix names a CodexBar logo
+(`ProviderIcon-<id>.svg` in CodexBar's Resources folder) for the ring body:
 
 ```sh
-SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS=claude.claude-weekly-scoped-*,cursor.cursor-grok-bot
+SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS=claude.claude-weekly-scoped-*,cursor.cursor-grok-bot@grok
 ```
 
 - Rows: a selected window takes the next lane after the provider's
-  positional lanes (four lanes in all).
+  positional lanes (four lanes in all). Rows have no per-lane logo, so they
+  ignore `@id`.
 - Ring: a selected window is a bar of its provider's unit, after the
-  positional bars (two bars in all). It keeps its own pace knob even when it
-  is as long as the ring. It dims when the ring or a longer positional window
-  is empty; an empty extra never dims another window.
-- Setting order decides which windows fit when there is not room for all.
+  positional bars, while the unit has a free place (one ring and two bars in
+  all). It keeps its own pace knob even when it is as long as the ring. It
+  dims when the ring or a longer positional window is empty; an empty extra
+  never dims another window.
+- Ring: a selected window with no free place, or with an `@id` logo, draws as
+  its own unit beside its provider's (`cursor.p0`). The `@id` logo is its
+  ring's logo; without one, the provider's logo carries the first letter of
+  the window's title as a badge. Cursor fills its ring and both bars with
+  Total, Cursor and Third Party, so Grok Bot always draws as its own unit.
+  An `@` part that is not a valid id is ignored.
+- Setting order decides which windows take the free places.
 - Selection is by `id` only, so CodexBar's one-second reset jitter cannot
   change what draws. Find the ids with
   `codexbar usage --format json | jq '.[].usage.extraRateWindows[]?.id'`.
