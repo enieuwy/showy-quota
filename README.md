@@ -13,11 +13,13 @@ Beautiful, themeable, minimal.
 
 <br>
 
+<p align="center"><b>Ring variants</b></p>
+
 <p align="center">
-  <img src="docs/images/hero-termius.png" alt="showy-quota zellij strip running inside Termius on iPhone 16 Pro, showing four AI provider countdowns" width="720">
+  <img src="docs/images/ring-variants.png" alt="Ring variants: the SketchyBar fork's ring strip with a Command Code hover popup, and the Tern mobile app on an iPhone with its ring tiles and Claude's details open in the floating card" width="960">
 </p>
 
-<p align="center"><sub>showy-quota's Zellij strip on an iPhone — four AI providers, real quotas, mid-session</sub></p>
+<p align="center"><sub>The SketchyBar fork's ring strip and hover popup, and the same rings as tiles in the Tern mobile app</sub></p>
 
 ---
 
