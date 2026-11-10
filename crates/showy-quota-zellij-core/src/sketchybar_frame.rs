@@ -1109,7 +1109,7 @@ fn ring_unit_args(unit: &RingUnit, settings: &FrameSettings, icon: &IconChoice) 
         let y = bar_y(index);
         match unit.bars.get(index) {
             Some(bar) => {
-                let color = if stale {
+                let color = if stale || bar.last_known_at.is_some() {
                     settings.ring_stale_argb()
                 } else if bar.blocked {
                     settings.ring_blocked_argb(bar)
@@ -1329,7 +1329,7 @@ fn ring_popup_args(
             set(item, vec!["drawing=off".into()]);
             continue;
         };
-        let color = if unit.stale {
+        let color = if unit.stale || window.last_known_at.is_some() {
             settings.ring_stale_argb()
         } else if window.blocked {
             settings.ring_blocked_argb(window)

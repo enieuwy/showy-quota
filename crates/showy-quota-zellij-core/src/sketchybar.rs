@@ -93,6 +93,8 @@ struct Lane {
     /// A `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selection drawn beside the
     /// positional lanes: a separate limit, outside the shared-cycle test.
     extra: bool,
+    /// A kept window CodexBar no longer sends: grey, with no marker.
+    last_known: bool,
 }
 
 pub fn sketchybar_rows(
@@ -269,6 +271,12 @@ fn provider_row(
         highlights.iter_mut().for_each(|c| *c = stale_argb.clone());
         markers.iter_mut().for_each(|m| *m = None);
     }
+    for (index, lane) in lanes.iter().enumerate() {
+        if lane.as_ref().is_some_and(|lane| lane.last_known) {
+            highlights[index] = argb(&config.palette_stale);
+            markers[index] = None;
+        }
+    }
     if config.severity_glyphs && !options.stale_for(&record.provider) {
         if let Some(primary) = label_lane(record) {
             label.insert_str(0, primary_policy.severity(primary.rem as i32).marker());
@@ -428,9 +436,13 @@ fn provider_lanes(record: &ProviderRecord, config: &RenderConfig) -> [Option<Lan
                     reset: String::new(),
                     win: String::new(),
                     extra: false,
+                    last_known: false,
                 }
             } else {
-                lane_from(extra.window.as_ref().expect("extras keep their window"))
+                Lane {
+                    last_known: extra.last_known_at.is_some(),
+                    ..lane_from(extra.window.as_ref().expect("extras keep their window"))
+                }
             });
         }
     } else {
@@ -466,10 +478,12 @@ fn provider_lanes(record: &ProviderRecord, config: &RenderConfig) -> [Option<Lan
                     reset: String::new(),
                     win: String::new(),
                     extra: true,
+                    last_known: false,
                 }
             } else {
                 Lane {
                     extra: true,
+                    last_known: extra.last_known_at.is_some(),
                     ..lane_from(
                         extra
                             .window
@@ -509,6 +523,7 @@ fn lane_from(window: &UsageWindow) -> Lane {
             .map(|minutes| minutes.to_string())
             .unwrap_or_default(),
         extra: false,
+        last_known: false,
     }
 }
 
@@ -1162,6 +1177,30 @@ mod tests {
         assert_eq!(rows[2][8], stale_argb);
         assert_eq!(rows[2][2], stale_argb, "countdown greys too");
         assert_eq!(rows[2][7], "", "a stale slice cannot place a marker");
+    }
+
+    #[test]
+    fn a_kept_extra_lane_greys_while_the_live_lanes_keep_their_band() {
+        let config = RenderConfig {
+            sketchybar_extra_windows: vec!["cursor.cursor-grok-bot".into()],
+            ..RenderConfig::default()
+        };
+        let payload = r#"[{"provider": "cursor", "usage": {
+            "primary": {"usedPercent": 10, "resetsAt": "2023-11-20T02:00:00Z", "windowMinutes": 44640},
+            "extraRateWindows": [{"id": "cursor-grok-bot", "title": "Grok Bot",
+                "showyQuotaLastKnownAt": 1699990000,
+                "window": {"usedPercent": 40, "resetsAt": "2023-11-18T02:00:00Z", "windowMinutes": 10080}}]}}]"#;
+        let rows = lines(&emit(payload, &config, 1_700_000_000, options()));
+        let stale_argb = argb(&config.palette_stale);
+        assert_eq!(rows[1][9], "1", "the kept window keeps its lane");
+        assert_eq!(rows[1][10], "60", "with its last-known value");
+        assert_eq!(
+            (rows[1][11].as_str(), &rows[1][12]),
+            ("", &stale_argb),
+            "grey, no marker"
+        );
+        assert_ne!(rows[1][8], stale_argb, "the live lane keeps its band");
+        assert_ne!(rows[1][2], stale_argb, "and the countdown its colour");
     }
 
     #[test]

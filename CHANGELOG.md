@@ -170,6 +170,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   included) no longer forks once per config variable.
 
 ### Fixed
+- An extra window that CodexBar stops sending no longer disappears. CodexBar
+  drops a window when its second endpoint fails (Cursor's Grok Bot comes
+  from `get-sand-usage-status`), so a selected window flickered in and out.
+  The fetcher now keeps the last measured window, stamped with its
+  measurement time (`showyQuotaLastKnownAt`), until CodexBar sends it again
+  or its reset passes (one window length when the reset does not parse).
+  Every surface draws it stale: grey with no pace in the rows and ring bars,
+  and as a stale unit with its own age in the popup when it is a unit of its
+  own. The provider's other windows stay live.
 - Reset credits: the SketchyBar ring popup counted used or expired credits
   when it dated the next expiry, while the state document counted only
   available ones. Both now count available credits only.

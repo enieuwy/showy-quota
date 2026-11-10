@@ -147,6 +147,10 @@ SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS=claude.claude-weekly-scoped-*,cursor.cursor
   Total, Cursor and Third Party, so Grok Bot always draws as its own unit.
   An `@` part that is not a valid id is ignored.
 - Setting order decides which windows take the free places.
+- A selected window that CodexBar stops sending stays, as its last measured
+  value, until CodexBar sends it again or its reset passes. It draws grey
+  with no pace; as its own unit it is stale, with the stale glyph and a
+  popup row that says when it was last measured.
 - Selection is by `id` only, so CodexBar's one-second reset jitter cannot
   change what draws. Find the ids with
   `codexbar usage --format json | jq '.[].usage.extraRateWindows[]?.id'`.

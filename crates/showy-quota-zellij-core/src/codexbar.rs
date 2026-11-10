@@ -225,6 +225,12 @@ pub struct NamedWindow {
     pub window: Option<UsageWindow>,
     #[serde(rename = "usageKnown", default)]
     pub usage_known: Option<bool>,
+    /// Set by the fetcher, never by CodexBar: the epoch second this window
+    /// was last measured, on a window a later fetch no longer sent (see
+    /// [`carry_missing_extra_windows`]). Its values are last-known, so every
+    /// surface draws it stale.
+    #[serde(rename = "showyQuotaLastKnownAt", default)]
+    pub last_known_at: Option<i64>,
     /// Index into the owning prepared provider's window facts. Native
     /// preparation sets it; payloads cannot supply it.
     #[serde(skip)]
@@ -599,6 +605,98 @@ pub fn carry_last_known_usage(fresh: &mut serde_json::Value, previous: &serde_js
     true
 }
 
+/// JSON key of [`NamedWindow::last_known_at`].
+pub const LAST_KNOWN_AT_KEY: &str = "showyQuotaLastKnownAt";
+
+/// Keep each measured extra window the previous record had and the fresh
+/// record no longer sends, stamped with its measurement time, so it goes
+/// stale in place instead of vanishing (CodexBar drops a window whose second
+/// endpoint failed, e.g. Cursor's Grok Bot). `previous_measured_at` is the
+/// previous record's measurement time; a window carried before keeps its own
+/// stamp. A window is dropped once it is over: its reset has passed, or,
+/// without a parseable reset, one window length after the stamp. Only a
+/// fresh record that measured usage gains windows; one that measured nothing
+/// takes the whole previous usage ([`carry_last_known_usage`]). Returns
+/// whether any window was carried.
+pub fn carry_missing_extra_windows(
+    fresh: &mut serde_json::Value,
+    previous: &serde_json::Value,
+    previous_measured_at: i64,
+    now_epoch: i64,
+) -> bool {
+    if fresh.get("provider").is_none() || fresh.get("provider") != previous.get("provider") {
+        return false;
+    }
+    match serde_json::from_value::<ProviderRecord>(fresh.clone()) {
+        Ok(record)
+            if record.error.is_none()
+                && record
+                    .usage
+                    .as_ref()
+                    .is_some_and(Usage::has_renderable_window) => {}
+        _ => return false,
+    }
+    let Some(previous_extras) = previous
+        .pointer("/usage/extraRateWindows")
+        .and_then(serde_json::Value::as_array)
+    else {
+        return false;
+    };
+    let Some(usage) = fresh
+        .get_mut("usage")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return false;
+    };
+    let fresh_ids: Vec<String> = usage
+        .get("extraRateWindows")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|extra| extra.get("id")?.as_str().map(str::to_owned))
+        .collect();
+    let carried: Vec<serde_json::Value> = previous_extras
+        .iter()
+        .filter_map(|extra| {
+            let id = extra.get("id")?.as_str()?;
+            let window = serde_json::from_value::<NamedWindow>(extra.clone()).ok()?;
+            if fresh_ids.iter().any(|fresh_id| fresh_id == id) || window.usage_known == Some(false)
+            {
+                return None;
+            }
+            let measured = window.window.as_ref()?;
+            measured.used_percent.filter(|used| used.is_finite())?;
+            let last_known_at = window.last_known_at.unwrap_or(previous_measured_at);
+            let over_at = match measured
+                .resets_at
+                .as_deref()
+                .and_then(crate::reset::parse_offset_datetime)
+            {
+                Some(reset) => reset,
+                None => last_known_at.checked_add(measured.window_minutes()?.checked_mul(60)?)?,
+            };
+            if over_at <= now_epoch {
+                return None;
+            }
+            let mut kept = extra.clone();
+            kept.as_object_mut()?
+                .insert(LAST_KNOWN_AT_KEY.to_owned(), last_known_at.into());
+            Some(kept)
+        })
+        .collect();
+    if carried.is_empty() {
+        return false;
+    }
+    let extras = usage
+        .entry("extraRateWindows")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    if !extras.is_array() {
+        *extras = serde_json::Value::Array(Vec::new());
+    }
+    extras.as_array_mut().unwrap().extend(carried);
+    true
+}
+
 /// Shared provider-id predicate, byte-for-byte with the shell's
 /// `valid_provider_id`: the character-class check plus rejection of leading
 /// dashes (argv flag injection) and the path components `.` and `..`, which
@@ -722,6 +820,149 @@ pub fn provider_ids_from_records(records: &[ProviderRecord]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cursor with its Grok Bot extra (7d, resets at `grok_reset`), as the
+    /// fetch before CodexBar's second endpoint failed.
+    fn cursor_with_grok(grok_reset: &str) -> serde_json::Value {
+        serde_json::json!({"provider": "cursor", "usage": {
+            "primary": {"usedPercent": 20, "resetsAt": "2099-01-31T00:00:00Z", "windowMinutes": 44640},
+            "extraRateWindows": [{"id": "cursor-grok-bot", "title": "Grok Bot",
+                "window": {"usedPercent": 40, "resetsAt": grok_reset, "windowMinutes": 10080}}]}})
+    }
+
+    /// The same Cursor answer with no `extraRateWindows` key, as CodexBar
+    /// sends it when the Grok Bot endpoint failed.
+    fn cursor_without_grok() -> serde_json::Value {
+        serde_json::json!({"provider": "cursor", "usage": {
+            "primary": {"usedPercent": 25, "resetsAt": "2099-01-31T00:00:00Z", "windowMinutes": 44640}}})
+    }
+
+    #[test]
+    fn a_missing_extra_window_is_kept_with_its_measurement_time_until_it_resets() {
+        let now = 1_700_000_000; // 2023-11-14T22:13:20Z
+        let previous = cursor_with_grok("2023-11-15T00:00:00Z");
+        let mut fresh = cursor_without_grok();
+        assert!(carry_missing_extra_windows(
+            &mut fresh,
+            &previous,
+            now - 600,
+            now
+        ));
+        let kept = &fresh["usage"]["extraRateWindows"][0];
+        assert_eq!(kept["id"], "cursor-grok-bot");
+        assert_eq!(kept["window"]["usedPercent"], 40, "last-known values");
+        assert_eq!(kept[LAST_KNOWN_AT_KEY], now - 600);
+        assert_eq!(
+            fresh["usage"]["primary"]["usedPercent"], 25,
+            "fresh slots stay"
+        );
+
+        // A later fetch without it again keeps the first stamp, not the
+        // time of the fetch that carried it.
+        let mut again = cursor_without_grok();
+        assert!(carry_missing_extra_windows(
+            &mut again,
+            &fresh,
+            now,
+            now + 60
+        ));
+        assert_eq!(
+            again["usage"]["extraRateWindows"][0][LAST_KNOWN_AT_KEY],
+            now - 600
+        );
+
+        // Once its reset passes, the old values describe a finished window.
+        let mut late = cursor_without_grok();
+        assert!(!carry_missing_extra_windows(
+            &mut late,
+            &fresh,
+            now,
+            now + 7_000
+        ));
+        assert!(late["usage"]["extraRateWindows"].is_null());
+    }
+
+    #[test]
+    fn a_kept_extra_window_yields_to_a_fresh_one_and_never_joins_a_failed_answer() {
+        let now = 1_700_000_000;
+        let previous = cursor_with_grok("2023-11-15T00:00:00Z");
+
+        // CodexBar sends it again: the fresh window wins and nothing is added.
+        let mut back = cursor_with_grok("2023-11-15T00:00:00Z");
+        back["usage"]["extraRateWindows"][0]["window"]["usedPercent"] = 55.into();
+        assert!(!carry_missing_extra_windows(
+            &mut back,
+            &previous,
+            now - 600,
+            now
+        ));
+        let extras = back["usage"]["extraRateWindows"].as_array().unwrap();
+        assert_eq!(extras.len(), 1);
+        assert_eq!(extras[0]["window"]["usedPercent"], 55);
+        assert!(extras[0].get(LAST_KNOWN_AT_KEY).is_none());
+
+        // An errored answer takes the whole previous usage instead
+        // (carry_last_known_usage); this rule adds nothing to it.
+        let mut errored = serde_json::json!({"provider": "cursor", "error": {"message": "x"}});
+        assert!(!carry_missing_extra_windows(
+            &mut errored,
+            &previous,
+            now - 600,
+            now
+        ));
+
+        // Another provider's windows never move across.
+        let mut other = cursor_without_grok();
+        other["provider"] = "claude".into();
+        assert!(!carry_missing_extra_windows(
+            &mut other,
+            &previous,
+            now - 600,
+            now
+        ));
+    }
+
+    #[test]
+    fn a_placeholder_or_a_window_without_a_known_end_is_not_kept() {
+        let now = 1_700_000_000;
+        let mut previous = cursor_with_grok("2023-11-15T00:00:00Z");
+        previous["usage"]["extraRateWindows"][0]["usageKnown"] = false.into();
+        assert!(!carry_missing_extra_windows(
+            &mut cursor_without_grok(),
+            &previous,
+            now,
+            now
+        ));
+
+        // No parseable reset: kept for one window length after its stamp.
+        let mut previous = cursor_with_grok("");
+        previous["usage"]["extraRateWindows"][0]["window"]["resetDescription"] = "soon".into();
+        let week = 10_080 * 60;
+        assert!(carry_missing_extra_windows(
+            &mut cursor_without_grok(),
+            &previous,
+            now,
+            now + week - 1
+        ));
+        assert!(!carry_missing_extra_windows(
+            &mut cursor_without_grok(),
+            &previous,
+            now,
+            now + week
+        ));
+
+        // No reset and no length: there is no way to know when it is over.
+        previous["usage"]["extraRateWindows"][0]["window"]
+            .as_object_mut()
+            .unwrap()
+            .remove("windowMinutes");
+        assert!(!carry_missing_extra_windows(
+            &mut cursor_without_grok(),
+            &previous,
+            now,
+            now
+        ));
+    }
 
     #[test]
     fn parse_provider_config_keeps_enabled_in_codexbar_order() {

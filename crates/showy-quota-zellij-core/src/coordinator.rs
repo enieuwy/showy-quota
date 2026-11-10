@@ -1,10 +1,10 @@
 use crate::codexbar::MAX_USAGE_JSON_BYTES;
 use crate::palette::hex_to_rgb;
 use crate::{
-    carry_last_known_usage, parse_provider_config_payload, parse_usage_payload,
-    parse_usage_payload_indexed, payload_has_renderable_provider, provider_ids_from_records,
-    render_zellij, valid_provider_id, Freshness, ProviderConfigError, ProviderRecord, RenderConfig,
-    RenderOptions,
+    carry_last_known_usage, carry_missing_extra_windows, parse_provider_config_payload,
+    parse_usage_payload, parse_usage_payload_indexed, payload_has_renderable_provider,
+    provider_ids_from_records, render_zellij, valid_provider_id, Freshness, ProviderConfigError,
+    ProviderRecord, RenderConfig, RenderOptions,
 };
 use std::collections::BTreeMap;
 
@@ -1530,10 +1530,25 @@ impl State {
             .or_default();
         // An answer that measured nothing (error, or CodexBar's offline
         // placeholder) keeps the last-known usage and its measurement time,
-        // so the provider goes stale in place instead of vanishing.
+        // so the provider goes stale in place instead of vanishing. An answer
+        // that measured usage keeps each extra window it no longer sends,
+        // stamped stale, the same way.
         let mut record = record;
         let carried = match (record.as_mut(), entry.last_record.as_ref()) {
-            (Some(fresh), Some(previous)) => carry_last_known_usage(fresh, previous),
+            (Some(fresh), Some(previous)) => {
+                let carried = carry_last_known_usage(fresh, previous);
+                if !carried {
+                    if let Some(measured_at) = entry.last_record_seconds {
+                        carry_missing_extra_windows(
+                            fresh,
+                            previous,
+                            measured_at as i64,
+                            now as i64,
+                        );
+                    }
+                }
+                carried
+            }
             _ => false,
         };
         entry.last_record = record;
@@ -1845,7 +1860,13 @@ impl State {
                 .last_record
                 .as_ref()
                 .is_some_and(|previous| carry_last_known_usage(value, previous));
-            any_carried |= carried;
+            let kept_extras = !carried
+                && matches!(
+                    (entry.last_record.as_ref(), entry.last_record_seconds),
+                    (Some(previous), Some(previous_at))
+                        if carry_missing_extra_windows(value, previous, previous_at as i64, measured_at as i64)
+                );
+            any_carried |= carried || kept_extras;
             entry.last_record = Some(value.clone());
             if !carried {
                 entry.last_record_seconds = Some(measured_at);
@@ -4010,6 +4031,37 @@ mod tests {
             );
         }
         assert!(!state.provider_states.contains_key("bad/id"));
+    }
+
+    #[test]
+    fn serve_keeps_an_extra_window_codexbar_stopped_sending_and_stamps_it() {
+        let with = br#"[{"provider":"cursor","usage":{"primary":{"usedPercent":20,"resetsAt":"2099-01-31T00:00:00Z","windowMinutes":44640},"extraRateWindows":[{"id":"cursor-grok-bot","title":"Grok Bot","window":{"usedPercent":40,"resetsAt":"2099-01-07T00:00:00Z","windowMinutes":10080}}]}}]"#;
+        let without = br#"[{"provider":"cursor","usage":{"primary":{"usedPercent":25,"resetsAt":"2099-01-31T00:00:00Z","windowMinutes":44640}}}]"#;
+        let mut state = State::default();
+        state.set_time(1_000.0);
+        state.seed_provider_states_from_payload(&parse_usage_payload(with).unwrap(), with.to_vec());
+        state.set_time(2_000.0);
+        let published = state.seed_provider_states_from_payload(
+            &parse_usage_payload(without).unwrap(),
+            without.to_vec(),
+        );
+        let published: serde_json::Value = serde_json::from_slice(&published).expect("json");
+        let cursor = &published[0];
+        assert_eq!(
+            cursor["usage"]["primary"]["usedPercent"], 25,
+            "fresh usage published"
+        );
+        let kept = &cursor["usage"]["extraRateWindows"][0];
+        assert_eq!(kept["id"], "cursor-grok-bot");
+        assert_eq!(
+            kept["showyQuotaLastKnownAt"], 1_000,
+            "stamped with its own measurement"
+        );
+        assert_eq!(
+            state.provider_states["cursor"].last_record_seconds,
+            Some(2_000.0),
+            "the provider itself stays fresh"
+        );
     }
 
     #[test]

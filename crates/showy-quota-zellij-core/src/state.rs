@@ -277,6 +277,10 @@ struct PresentedRingWindow {
     unknown: bool,
     /// Unusable because the ring or a longer bar is empty.
     blocked: bool,
+    /// A window CodexBar no longer sends, kept by the fetcher: the epoch
+    /// second it was last measured. Draw it stale (grey, no pace).
+    #[serde(rename = "lastKnownAt")]
+    last_known_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -319,6 +323,7 @@ fn presented_ring_window(window: &RingWindow, known: bool) -> PresentedRingWindo
         breakdown: window.breakdown,
         unknown: window.unknown,
         blocked: window.blocked,
+        last_known_at: window.last_known_at,
     }
 }
 

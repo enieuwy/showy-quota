@@ -739,6 +739,11 @@ pub(crate) struct PresentedWindow {
     #[serde(rename = "resetIn")]
     reset_in: Option<String>,
     length: String,
+    /// A window CodexBar no longer sends, kept by the fetcher: the epoch
+    /// second it was last measured. Its values are last-known, so every
+    /// surface draws it stale, with no pace.
+    #[serde(rename = "lastKnownAt")]
+    pub(crate) last_known_at: Option<i64>,
     #[serde(flatten)]
     pub(crate) timing: Timing,
 }
@@ -945,6 +950,11 @@ fn presented_windows(
                 .or(extra.id.as_deref())
                 .unwrap_or("Extra"),
         );
+        if let Some(at) = extra.last_known_at {
+            facts.last_known_at = Some(at);
+            facts.timing.time_left_fraction = None;
+            facts.ring_timing.time_left_fraction = None;
+        }
         if extra.usage_known == Some(false) {
             facts.usage_known = false;
             facts.idle = false;
@@ -1010,6 +1020,7 @@ fn presented_window(
         countdown: minutes_until_reset.map(crate::render::format_countdown),
         reset_in: minutes_until_reset.map(friendly_duration),
         length: friendly_length(window.and_then(UsageWindow::window_minutes)),
+        last_known_at: None,
         timing,
     }
 }

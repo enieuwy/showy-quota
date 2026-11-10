@@ -322,7 +322,8 @@
         "minutesUntilReset": {"type": ["integer", "null"]},
         "breakdown": {"type": "boolean"},
         "unknown": {"type": "boolean"},
-        "blocked": {"type": "boolean"}
+        "blocked": {"type": "boolean"},
+        "lastKnownAt": {"description": "A window CodexBar no longer sends, kept by the fetcher: the epoch second it was last measured. Draw it stale (grey, no pace). Optional for older producers.", "type": ["integer", "null"]}
       }
     },
     "presentedWindow": {
@@ -344,7 +345,8 @@
         "minutesUntilReset": {"type": ["integer", "null"]},
         "countdown": {"type": ["string", "null"], "description": "Native compact reset countdown; null when the reset does not parse."},
         "resetIn": {"type": ["string", "null"], "description": "Native friendly reset duration; null when the reset does not parse."},
-        "length": {"type": "string", "description": "Native window length; ? when the length is unknown."}
+        "length": {"type": "string", "description": "Native window length; ? when the length is unknown."},
+        "lastKnownAt": {"type": ["integer", "null"], "description": "Set on an extra window CodexBar stopped sending: the epoch second it was last measured. Its values are last-known and it has no timeLeftFraction. Optional for older producers."}
       }
     }
   }

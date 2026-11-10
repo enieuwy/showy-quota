@@ -64,6 +64,9 @@ pub struct RingWindow {
     /// A shorter window that cannot be used because the ring or a longer bar
     /// is empty: drawn at the dim shade with no pace.
     pub blocked: bool,
+    /// A window CodexBar no longer sends, kept by the fetcher: when it was
+    /// last measured. Drawn grey with no pace, never blocked.
+    pub last_known_at: Option<i64>,
 }
 
 /// A provider CodexBar could not measure.
@@ -276,6 +279,17 @@ fn provider_units(
     for (index, (mut raw, title, logo)) in own.into_iter().enumerate() {
         // Its own unit's ring, not an extra beside other windows.
         raw.extra = false;
+        // A kept window is this unit's whole data: the unit is stale, with
+        // the stale glyph and its own age, while the provider's unit is not.
+        let last_known_at = raw.last_known_at;
+        let own_tick = match last_known_at {
+            Some(_) => TickCtx {
+                stale: true,
+                stale_mark: !options.stale,
+                ..tick
+            },
+            None => tick,
+        };
         let mut unit = family_unit(
             &format!("{}.p{index}", record.provider),
             &format!("{provider_name} · {title}"),
@@ -283,15 +297,32 @@ fn provider_units(
             vec![raw],
             prepared,
             config,
-            tick,
+            own_tick,
         );
         unit.pool_name = Some(title);
         unit.logo = logo;
         // Banked resets belong to the provider's main limit.
         unit.banked = None;
+        if let Some(at) = last_known_at {
+            unit.stale_note = Some(last_known_note(
+                at,
+                now_epoch,
+                config.reset_description_timezone_offset_minutes,
+            ));
+        }
         units.push(unit);
     }
     units
+}
+
+/// Popup row for a window CodexBar no longer sends.
+fn last_known_note(at: i64, now_epoch: i64, tz: Option<i16>) -> String {
+    let ago = friendly_duration((now_epoch - at).max(0) / 60);
+    let when = match epoch_clock(at, tz) {
+        Some(clock) => format!("{ago} ago ({clock})"),
+        None => format!("{ago} ago"),
+    };
+    format!("CodexBar stopped sending this window; last measured {when}. These are the last known values.")
 }
 
 /// The ring and its two bars: the windows one unit can draw.
@@ -331,6 +362,7 @@ struct RawWindow {
     severity: crate::palette::Severity,
     unknown: bool,
     extra: bool,
+    last_known_at: Option<i64>,
 }
 
 impl RawWindow {
@@ -349,6 +381,7 @@ impl RawWindow {
             unknown,
             severity: facts.severity.unwrap_or_else(|| facts.policy.severity(0)),
             extra,
+            last_known_at: facts.last_known_at,
         }
     }
 }
@@ -415,6 +448,7 @@ fn family_unit(
             breakdown: false,
             unknown: false,
             blocked: false,
+            last_known_at: None,
         },
     };
     let ring_empty = ring.remaining == 0 && !ring.unknown;
@@ -440,7 +474,10 @@ fn family_unit(
         .map(|raw| assemble(raw, false, tick))
         .collect();
     if !tick.stale {
-        for bar in &mut extra_bars {
+        for bar in extra_bars
+            .iter_mut()
+            .filter(|bar| bar.last_known_at.is_none())
+        {
             let longer_empty = all_bars.iter().any(|positional| {
                 blocks(positional)
                     && positional
@@ -562,9 +599,10 @@ pub fn apply_stale_ages(
     now_epoch: i64,
     tz: Option<i16>,
 ) {
+    // A unit that already has its own row (a kept extra window) keeps it.
     for unit in units
         .iter_mut()
-        .filter(|unit| unit.stale && unit.error.is_none())
+        .filter(|unit| unit.stale && unit.error.is_none() && unit.stale_note.is_none())
     {
         let age = if unit.stale_mark {
             provider_ages
@@ -601,7 +639,7 @@ pub fn short_age(seconds: i64) -> String {
 }
 
 fn assemble(raw: &RawWindow, breakdown: bool, tick: TickCtx) -> RingWindow {
-    let expected = if tick.stale || breakdown || raw.unknown {
+    let expected = if tick.stale || breakdown || raw.unknown || raw.last_known_at.is_some() {
         None
     } else {
         raw.expected
@@ -623,6 +661,7 @@ fn assemble(raw: &RawWindow, breakdown: bool, tick: TickCtx) -> RingWindow {
         breakdown,
         unknown: raw.unknown,
         blocked: false,
+        last_known_at: raw.last_known_at,
     }
 }
 
@@ -801,6 +840,7 @@ fn error_unit(
             breakdown: false,
             unknown: false,
             blocked: false,
+            last_known_at: None,
         },
         bars: Vec::new(),
         label: kind_label.clone(),
@@ -1585,5 +1625,76 @@ mod tests {
             readings,
             vec![("claude", "Weekly", 0), ("claude.p0", "Fable only", 0)]
         );
+    }
+
+    /// Grok Bot as the fetcher keeps it after CodexBar stopped sending it,
+    /// measured an hour before `NOW`.
+    fn cursor_with_kept_grok() -> String {
+        CURSOR_WITH_GROK.replace(
+            r#""title":"Grok Bot","#,
+            &format!(
+                r#""title":"Grok Bot","showyQuotaLastKnownAt":{},"#,
+                NOW - 3_600
+            ),
+        )
+    }
+
+    #[test]
+    fn a_kept_extra_window_as_its_own_unit_is_stale_while_its_provider_is_not() {
+        let cfg = RenderConfig {
+            sketchybar_extra_windows: vec!["cursor.cursor-grok-bot@grok".into()],
+            ..config()
+        };
+        let units =
+            ring_units(cursor_with_kept_grok().as_bytes(), &cfg, NOW, options()).expect("units");
+        let (cursor, grok) = (&units[0], &units[1]);
+        assert!(
+            !cursor.stale && cursor.ring.expected.is_some(),
+            "the provider stays live"
+        );
+        assert_eq!(grok.unit, "cursor.p0");
+        assert!(grok.stale && grok.stale_mark, "the kept unit is stale");
+        assert_eq!(grok.ring.expected, None, "no pace on last-known data");
+        assert!(grok.label.starts_with(&cfg.stale_glyph), "{}", grok.label);
+        let note = grok.stale_note.as_deref().expect("its own age");
+        assert!(
+            note.contains("stopped sending") && note.contains("1h"),
+            "{note}"
+        );
+
+        // The provider-age pass keeps the kept unit's own row.
+        let mut marked = units.clone();
+        apply_stale_ages(&mut marked, None, &[("cursor".into(), 30)], NOW, Some(0));
+        assert_eq!(marked[1].stale_note, units[1].stale_note);
+    }
+
+    #[test]
+    fn a_kept_extra_window_as_a_bar_has_no_pace_and_is_never_blocked() {
+        // Total only: the ring, and Grok Bot fills a free bar.
+        let payload = cursor_with_kept_grok()
+            .replace(r#""usedPercent":40.0"#, r#""usedPercent":100.0"#)
+            .replace(
+                r#""secondary":{"usedPercent":50.0,"resetsAt":"2026-08-30T00:00:00Z","windowMinutes":44640},"#,
+                "",
+            )
+            .replace(
+                r#""tertiary":{"usedPercent":30.0,"resetsAt":"2026-08-30T00:00:00Z","windowMinutes":44640},"#,
+                "",
+            );
+        let cfg = RenderConfig {
+            sketchybar_extra_windows: vec!["cursor.cursor-grok-bot".into()],
+            ..config()
+        };
+        let units = ring_units(payload.as_bytes(), &cfg, NOW, options()).expect("units");
+        assert_eq!(units.len(), 1);
+        let bar = &units[0].bars[0];
+        assert_eq!(bar.title, "Grok Bot");
+        assert_eq!(bar.last_known_at, Some(NOW - 3_600));
+        assert_eq!(bar.expected, None);
+        assert!(
+            !bar.blocked,
+            "an empty ring does not claim last-known data is blocked"
+        );
+        assert!(!units[0].stale, "the unit itself is live");
     }
 }

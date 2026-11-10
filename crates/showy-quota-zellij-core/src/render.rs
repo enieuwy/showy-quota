@@ -3653,6 +3653,7 @@ mod tests {
                 window_minutes: Some(10_080),
             }),
             usage_known: None,
+            last_known_at: None,
             prepared_index: None,
         };
         let matching_reset = NamedWindow {
@@ -3665,6 +3666,7 @@ mod tests {
                 window_minutes: Some(10_080),
             }),
             usage_known: None,
+            last_known_at: None,
             prepared_index: None,
         };
 
@@ -3690,6 +3692,7 @@ mod tests {
                 window_minutes: Some(10_080),
             }),
             usage_known: None,
+            last_known_at: None,
             prepared_index: None,
         };
         let unrelated_two = NamedWindow {
@@ -3702,6 +3705,7 @@ mod tests {
                 window_minutes: Some(10_080),
             }),
             usage_known: None,
+            last_known_at: None,
             prepared_index: None,
         };
         let slots = [Some(&slot), Some(&other_slot), None];
@@ -3718,6 +3722,7 @@ mod tests {
             title: Some("Unknown".into()),
             window: Some(measured.clone()),
             usage_known: Some(false),
+            last_known_at: None,
             prepared_index: None,
         };
         let known_other_pool = NamedWindow {
@@ -3725,6 +3730,7 @@ mod tests {
             title: Some("Known".into()),
             window: Some(cycle_window("2099-01-22T00:00:00Z", 10_080)),
             usage_known: None,
+            last_known_at: None,
             prepared_index: None,
         };
         let slots = [Some(&measured), None, None];
