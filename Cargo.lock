@@ -1130,9 +1130,9 @@ dependencies = [
 
 [[package]]
 name = "libz-sys"
-version = "1.1.28"
+version = "1.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc3a226e576f50782b3305c5ccf458698f92798987f551c6a02efe8276721e22"
+checksum = "69965d2409bff8c8cea3829009fff66a86f05a0570656552ef70f616e8e4bd85"
 dependencies = [
  "cc",
  "libc",
@@ -1793,7 +1793,7 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 
 [[package]]
 name = "showy-quota-zellij"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "serde_json",
  "showy-quota-zellij-core",
@@ -1802,7 +1802,7 @@ dependencies = [
 
 [[package]]
 name = "showy-quota-zellij-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "libc",
  "serde",

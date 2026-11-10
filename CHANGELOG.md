@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-11-10
+
 ### Upgrading
 - Custom themes now use declarative JSON, not executable `.env` files.
   Convert custom themes under `~/.config/showy-quota/themes/` to `NAME.json`.
@@ -19,6 +21,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Rebuild `showy-quota-render` with `showy-quota pick`.** `--emit pick` now
   exits 3 when no provider qualifies; `pick` maps that to its documented exit 1.
   With an older binary, `pick` reports exit 2 instead of 1 for that case.
+- **SketchyBar ring body: extra windows are opt-in.** The ring no longer
+  draws `claude.p0` ("Fable only") or `cursor.p0` (Grok Bot) by default.
+  Select them with `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` (see Added), for
+  example `cursor.cursor-grok-bot@grok` for Grok Bot as its own ring with its
+  CodexBar logo. Tern tiles follow the same setting.
 
 ### Added
 - Native Linux status-bar integration. `bin/showy-quota-waybar` emits one
@@ -37,8 +44,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `showy-quota-state` carries `presentation.rings`: SketchyBar's ring strip
   units as data, from the same `ring_units` (ring and bars with band, pace
   fraction, length and resets, countdown and urgency, pool letter and name,
-  stale and per-provider stale mark, stale note, error, incident and banked
-  resets). Additive to schema version 1; see `share/schema`.
+  the unit's logo, stale and per-provider stale mark, stale note, error,
+  incident and banked resets, and `lastKnownAt` on a kept window), plus
+  `presentation.providers[]` with each provider's logo and window text
+  (`countdown`, `resetIn`, `length`). Additive to schema version 1; see
+  `share/schema`.
 - An opt-in Zellij session broker shares fetched data across matching plugin
   instances, with control and emit pipes and JSON plugin diagnostics.
 - `showy-quota-fetch-native` handles native fetching with fixture record/replay.
@@ -108,6 +118,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `zellij-tile` moved 0.45.0 → 0.45.1. The plugin's `wasm32-wasip1` normal
   dependency graph stays at 160 crates. `cargo audit` produces identical output
   with and without an ignore list, so `.cargo/audit.toml` still waives nothing.
+- `libz-sys` (through `zellij-tile`'s `curl-sys`) moved 1.1.28 → 1.1.32 for
+  RUSTSEC-2026-0418 (its build script leaked environment variables into the
+  build directory). Lockfile only; `cargo audit` is clean again.
 - The SketchyBar ring logo now comes from the same choice as the rows icon:
   the `sketchybar-app-font` glyph when
   `SHOWY_QUOTA_SKETCHYBAR_PROVIDER_ICON_MODE=font` maps one, otherwise the
@@ -170,15 +183,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   included) no longer forks once per config variable.
 
 ### Fixed
-- An extra window that CodexBar stops sending no longer disappears. CodexBar
-  drops a window when its second endpoint fails (Cursor's Grok Bot comes
-  from `get-sand-usage-status`), so a selected window flickered in and out.
-  The fetcher now keeps the last measured window, stamped with its
-  measurement time (`showyQuotaLastKnownAt`), until CodexBar sends it again
-  or its reset passes (one window length when the reset does not parse).
-  Every surface draws it stale: grey with no pace in the rows and ring bars,
-  and as a stale unit with its own age in the popup when it is a unit of its
-  own. The provider's other windows stay live.
+- A SketchyBar extra window that CodexBar stops sending no longer
+  disappears. CodexBar drops a window when its second endpoint fails
+  (Cursor's Grok Bot comes from `get-sand-usage-status`), so a selected
+  window flickered in and out. The fetcher now keeps the last measured
+  window, stamped with its measurement time (`showyQuotaLastKnownAt`), until
+  CodexBar sends it again or its reset passes (one window length when the
+  reset does not parse); a kept window never grows a record past the larger
+  of the two CodexBar sent, nor the payload past its cap. The SketchyBar rows
+  and ring and the Tern pane (tiles and rows) draw it stale: grey with no
+  pace, never blocking or blocked, and as a stale unit with its own age in
+  the popup when it is a unit of its own. It
+  never counts as a provider's worst window or raises a low-quota alert. The
+  terminal strips, the vertical view, the prompt, templates, and
+  Waybar/Polybar have no per-window stale style, so they treat it as unknown,
+  as before the carry. The provider's other windows stay live.
 - Reset credits: the SketchyBar ring popup counted used or expired credits
   when it dated the next expiry, while the state document counted only
   available ones. Both now count available credits only.
@@ -193,12 +212,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `resetsAt` lands on `…:59:59Z` or `…:00:00Z` per fetch, so after the 5h
   window went away the strip changed between a lone "Fable only" ring and
   both rings. The ring now draws each provider from its
-  primary/secondary/tertiary windows only, plus the windows
-  `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects; extras no longer get pool
-  units of their own (`claude.p0`, `cursor.p0` go away). Antigravity keeps
-  its G / C pool units. The rows body takes its lanes from the extras only
-  for Antigravity; for any other provider, separate pools on one billing
-  cycle (Doubao's other plans, Factory's Core pool) no longer replace the
+  primary/secondary/tertiary windows, plus only the windows
+  `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` selects; Antigravity keeps its G / C
+  pool units. The rows body takes its lanes from the extras only for
+  Antigravity; for any other provider, separate pools on one billing cycle
+  (Doubao's other plans, Factory's Core pool) no longer replace the
   positional lanes.
 - `showy-quota serve stop` exits 1 and names the PID when the managed
   `codexbar serve` will not exit, instead of exiting 0 with no message. The PID
@@ -1638,7 +1656,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `bin/showy-quota-fetch`: cache dir and files now persist as `0700`/`0600`
   instead of the user's default umask. CodexBar usage JSON stays user-only.
 
-[Unreleased]: https://github.com/enieuwy/showy-quota/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/enieuwy/showy-quota/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/enieuwy/showy-quota/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/enieuwy/showy-quota/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/enieuwy/showy-quota/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/enieuwy/showy-quota/compare/v0.7.0...v0.8.0
