@@ -3105,6 +3105,32 @@ assert_equals "ring probe item is removed after the probe" "0" "$(count_live_ite
 assert_equals "verified probe stamps the ring body" "ring" "$(cat "${ring_cache}/sb/body.txt")"
 assert_equals "verified probe records a capability marker" "0" "$([[ -f "${ring_cache}/sb/ring-capable" ]] && printf '0' || printf '1')"
 
+# Without the renderer the plugin clears the whole strip. A ring strip once
+# lost only its `.label` spacers (a rows role), so its zero-width bars
+# painted over the next ring. A copy of the plugin outside the repo, with
+# the renderer off PATH, cannot resolve one.
+norender_cache=$(mk_cache)
+run_sketchybar_plugin codexbar-mixed.json "${norender_cache}" "${TMP}/sb-norender-declare.log" SHOWY_QUOTA_SKETCHYBAR_BODY=ring
+assert_equals "ring strip declares bars before the renderer goes missing" "1" \
+    "$(count_live_items "${norender_cache}/sb-state" 'showy_quota.codex.bar0')"
+norender_root="${TMP}/norender-root"
+mkdir -p "${norender_root}/adapters/sketchybar/plugins"
+cp "${REPO_ROOT}/adapters/sketchybar/plugins/showy_quota.sh" "${norender_root}/adapters/sketchybar/plugins/"
+ln -s "${REPO_ROOT}/lib" "${norender_root}/lib"
+ln -s "${REPO_ROOT}/bin" "${norender_root}/bin"
+env -u SHOWY_QUOTA_RENDER_BIN \
+    PATH="${stub_dir}:/opt/homebrew/bin:/usr/bin:/bin" \
+    SHOWY_QUOTA_NO_CONFIG=1 \
+    SHOWY_QUOTA_CACHE_DIR="${norender_cache}" \
+    SHOWY_QUOTA_SKETCHYBAR_IMAGE_CACHE="${norender_cache}/sb" \
+    SHOWY_QUOTA_TEST_LOG="${TMP}/sb-norender.log" \
+    SHOWY_QUOTA_TEST_STATE_DIR="${norender_cache}/sb-state" \
+    SHOWY_QUOTA_SKETCHYBAR_BODY=ring \
+    "${norender_root}/adapters/sketchybar/plugins/showy_quota.sh" >/dev/null 2>&1
+assert_contains "missing renderer takes the clear path" "--remove /^showy_quota\\..*\\.bar0$/" "$(< "${TMP}/sb-norender.log")"
+assert_equals "missing renderer leaves no showy-quota item" "0" \
+    "$(count_live_items "${norender_cache}/sb-state" 'showy_quota*')"
+
 # Stock SketchyBar (simulated by the stub's SHOWY_QUOTA_TEST_NO_RING, which
 # answers the probe add with a generic item) falls back to rows and removes
 # the stray probe item.

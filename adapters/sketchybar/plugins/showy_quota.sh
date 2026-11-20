@@ -962,7 +962,7 @@ queue_ring_bracket() {
 # degraded, and the bracket keep their rows-body names in ring mode too, so
 # they are not cleared here. The `.label` pattern also matches ring unit
 # labels; every caller redeclares the incoming body right after, which
-# restores them.
+# restores them, or clears the ring body too (`clear_declared_items`).
 clear_rows_body_items() {
     local role
     for role in "${PROVIDER_ITEM_ROLES[@]}"; do
@@ -976,7 +976,8 @@ clear_rows_body_items() {
 # interrupted switch can leave ring items no saved list names. Covers the
 # unit roles (`RING_UNIT_ITEM_ROLES`) plus the gap and edge spacers. The
 # `.label` pattern also matches rows provider labels; every caller
-# redeclares the incoming body right after, which restores them.
+# redeclares the incoming body right after, which restores them, or clears
+# the rows body too (`clear_declared_items`).
 clear_ring_body_items() {
     local role
     for role in "${RING_UNIT_ITEM_ROLES[@]}"; do
@@ -1058,18 +1059,16 @@ trigger_provider_change() {
         SHOWY_QUOTA_PROVIDERS="${provider_csv}" >/dev/null 2>&1 || true
 }
 
+# Without the renderer neither body can draw, so sweep both by pattern. A
+# rows-only sweep keyed on the saved list leaves a ring strip behind: it
+# drops the ring units' `.label` spacers (a rows role) but keeps the
+# zero-width bars, which then paint over the next ring, frozen.
 clear_declared_items() {
-    local pid
-    load_state_providers
-    while IFS= read -r pid; do
-        [[ -n "${pid}" ]] || continue
-        queue_provider_removal "${pid}"
-    done <<< "${STATE_PROVIDERS}"
+    clear_rows_body_items
+    clear_ring_body_items
     SB_QUEUE+=(--remove showy_quota_bracket
-               --remove showy_quota.overflow
                --remove showy_quota.stale
                --remove showy_quota.degraded)
-    queue_notch_anchor_removal
     flush_sketchybar_queue
     rm -f -- "${NOTCH_PLAN_FILE}" "${FRAME_FILE}" 2>/dev/null || true
     write_state_providers "" || showy_quota_log "failed to clear sketchybar provider state"

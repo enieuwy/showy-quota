@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- SketchyBar: when `showy-quota-render` is missing, the plugin clears a
+  ring strip completely. Before, it removed only each unit's label spacer,
+  so the bars painted over the next ring and the rings stayed frozen.
+
 ## [0.10.0] — 2026-11-10
 
 ### Upgrading
