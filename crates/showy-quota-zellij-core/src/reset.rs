@@ -71,13 +71,27 @@ pub(crate) fn epoch_clock(
 }
 
 pub(crate) fn parse_offset_datetime(raw: &str) -> Option<i64> {
+    parse_rfc3339(raw).map(OffsetDateTime::unix_timestamp)
+}
+
+fn parse_rfc3339(raw: &str) -> Option<OffsetDateTime> {
     if let Ok(parsed) = OffsetDateTime::parse(raw, &Rfc3339) {
-        return Some(parsed.unix_timestamp());
+        return Some(parsed);
     }
     let normalized = normalize_colonless_offset(raw)?;
-    OffsetDateTime::parse(&normalized, &Rfc3339)
-        .ok()
-        .map(|parsed| parsed.unix_timestamp())
+    OffsetDateTime::parse(&normalized, &Rfc3339).ok()
+}
+
+/// Minutes in the calendar month that ends at `raw`: when `raw` is an
+/// RFC 3339 instant at midnight on the 1st of a month (in its own offset),
+/// the length of the month before it (`2027-01-01T00:00:00Z` → 31 days).
+/// `None` for any other instant or text.
+pub(crate) fn calendar_month_ending(raw: &str) -> Option<i64> {
+    let at = parse_rfc3339(raw.trim())?;
+    if at.day() != 1 || at.time() != Time::MIDNIGHT {
+        return None;
+    }
+    Some(i64::from(at.date().previous_day()?.day()) * 1_440)
 }
 
 fn normalize_colonless_offset(raw: &str) -> Option<String> {

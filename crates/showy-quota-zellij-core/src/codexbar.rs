@@ -3,7 +3,10 @@ use std::collections::BTreeMap;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 
+/// Every parse fills in the window lengths CodexBar leaves out (see the
+/// [`Deserialize`] impl), so each surface reads the same windows.
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(remote = "Self")]
 pub struct ProviderRecord {
     pub provider: String,
     #[serde(default)]
@@ -26,6 +29,50 @@ pub struct ProviderRecord {
     /// Prepaid credit balance (Codex `credits`).
     #[serde(default, deserialize_with = "lenient")]
     pub credits: Option<ProviderCredits>,
+}
+
+impl<'de> Deserialize<'de> for ProviderRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The inherent `deserialize` that `remote = "Self"` derives.
+        let mut record = Self::deserialize(deserializer)?;
+        record.infer_calendar_months();
+        Ok(record)
+    }
+}
+
+impl ProviderRecord {
+    /// A calendar-month provider's window without `windowMinutes` but with a
+    /// `resetsAt` at midnight on the 1st runs for the month before that
+    /// reset. Its length then drives the pace mark, the length label, the
+    /// horizon and the visibility like any stated length.
+    fn infer_calendar_months(&mut self) {
+        if !windows_are_calendar_months(&self.provider) {
+            return;
+        }
+        let Some(usage) = self.usage.as_mut() else {
+            return;
+        };
+        let extras = usage
+            .extra_rate_windows
+            .iter_mut()
+            .filter_map(|named| named.window.as_mut());
+        for window in [
+            usage.primary.as_mut(),
+            usage.secondary.as_mut(),
+            usage.tertiary.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(extras)
+        {
+            if window.window_minutes.is_none() {
+                window.window_minutes = window
+                    .resets_at
+                    .as_deref()
+                    .and_then(crate::reset::calendar_month_ending);
+            }
+        }
+    }
 }
 
 /// Optional presentation blocks never cost a record its quota windows: a
@@ -763,6 +810,14 @@ pub(crate) fn extras_are_model_pools(provider: &str) -> bool {
     provider == "antigravity"
 }
 
+/// Whether a provider's windows run for calendar months. CodexBar sends
+/// Mistral's spend windows (`Included API`, `Monthly Plan`) with a `resetsAt`
+/// on the 1st of the next month but no `windowMinutes`; without a length no
+/// surface can place the pace mark. This is the one place that knows it.
+pub(crate) fn windows_are_calendar_months(provider: &str) -> bool {
+    provider == "mistral"
+}
+
 fn pct(value: Option<f64>) -> i32 {
     match value {
         Some(value) if value.is_finite() => value.floor().clamp(0.0, 100.0) as i32,
@@ -875,6 +930,42 @@ mod tests {
     fn cursor_without_grok() -> serde_json::Value {
         serde_json::json!({"provider": "cursor", "usage": {
             "primary": {"usedPercent": 25, "resetsAt": "2099-01-31T00:00:00Z", "windowMinutes": 44640}}})
+    }
+
+    #[test]
+    fn mistral_windows_run_for_calendar_months() {
+        let window = |reset: &str| serde_json::json!({"usedPercent": 9, "resetsAt": reset});
+        let records = parse_usage_payload(
+            serde_json::json!([
+                {"provider": "mistral", "usage": {
+                    "primary": window("2027-01-01T00:00:00Z"),
+                    "secondary": window("2027-03-01T00:00:00+01:00"),
+                    "tertiary": window("2027-01-01T06:00:00Z"),
+                    "extraRateWindows": [
+                        {"id": "leap", "window": window("2028-03-01T00:00:00Z")},
+                        {"id": "stated", "window": {"usedPercent": 0, "resetsAt": "2027-01-01T00:00:00Z", "windowMinutes": 300}},
+                        {"id": "description", "window": {"usedPercent": 0, "resetDescription": "$0.00 / $150.00"}}]}},
+                {"provider": "cursor", "usage": {"primary": window("2027-01-01T00:00:00Z")}}
+            ])
+            .to_string()
+            .as_bytes(),
+        )
+        .expect("parses");
+        let usage = records[0].usage.as_ref().unwrap();
+        let minutes = |window: &Option<UsageWindow>| window.as_ref().unwrap().window_minutes();
+        assert_eq!(minutes(&usage.primary), Some(31 * 1_440), "December");
+        assert_eq!(
+            minutes(&usage.secondary),
+            Some(28 * 1_440),
+            "February, own offset"
+        );
+        assert_eq!(minutes(&usage.tertiary), None, "not midnight");
+        let extra = |index: usize| minutes(&usage.extra_rate_windows[index].window);
+        assert_eq!(extra(0), Some(29 * 1_440), "leap February");
+        assert_eq!(extra(1), Some(300), "a stated length stays");
+        assert_eq!(extra(2), None, "no reset instant");
+        let cursor = records[1].usage.as_ref().unwrap();
+        assert_eq!(minutes(&cursor.primary), None, "other providers unchanged");
     }
 
     #[test]

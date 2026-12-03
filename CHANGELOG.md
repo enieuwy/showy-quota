@@ -10,6 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - SketchyBar: when `showy-quota-render` is missing, the plugin clears a
   ring strip completely. Before, it removed only each unit's label spacer,
   so the bars painted over the next ring and the rings stayed frozen.
+- Mistral's windows (`Included API`, `Monthly Plan`) get a pace mark on
+  every surface. CodexBar sends them with a reset on the 1st of the next
+  month but no window length; showy-quota now reads a Mistral window that
+  resets at midnight on the 1st as one calendar month long, so its length
+  shows as `31d` (or the month's days) instead of `?`.
 
 ## [0.10.0] — 2026-11-10
 
