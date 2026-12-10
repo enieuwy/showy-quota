@@ -6,8 +6,8 @@ use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::codexbar::{
-    extras_are_model_pools, is_errored, is_renderable, NamedWindow, ProviderRecord, Usage,
-    UsageWindow,
+    extras_are_model_pools, is_errored, is_renderable, mirrored_slots, NamedWindow, ProviderRecord,
+    Usage, UsageWindow,
 };
 use crate::config::RenderConfig;
 use crate::palette::{hex_to_rgb, normalized_hex, Severity};
@@ -202,7 +202,7 @@ pub fn render_plan(records: &[ProviderRecord], config: &RenderConfig) -> Vec<Pro
             };
             let slots = usage.render_slots();
             let assembled = distinct_render_windows(&slots, &usage.extra_rate_windows, 4);
-            let pooled = pooled_auto(&slots, &usage.extra_rate_windows);
+            let pooled = pooled_auto(&record.provider, &slots, &usage.extra_rate_windows);
             let requested = if config.terminal_bar_mode == "auto" {
                 config
                     .mode_for(&record.provider)
@@ -1650,7 +1650,7 @@ fn render_provider(
         config,
         &record.provider,
         tertiary.is_some(),
-        pooled_auto(&slots, &usage.extra_rate_windows),
+        pooled_auto(&record.provider, &slots, &usage.extra_rate_windows),
         assembled_windows.len(),
     );
     // Only mono4 still assembles per-pool family lanes here; dual2 pooled
@@ -2290,12 +2290,7 @@ fn pool_families<'a>(
     stale: bool,
 ) -> Vec<Family<'a>> {
     let mut families: Vec<Family<'a>> = Vec::new();
-    let unmatched: Vec<&'a UsageWindow> = slots
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|slot| !extra_contains(extras, slot))
-        .collect();
+    let unmatched = unmatched_slots(provider, slots, extras);
     if let Some(main) = main_family(&unmatched, config, stale) {
         families.push(main);
     }
@@ -2329,16 +2324,25 @@ fn has_known_extra_usage(named: &NamedWindow) -> bool {
             .is_some_and(|window| window.used_percent.is_some())
 }
 
-/// True when a positional slot is already carried by a known extra window,
-/// matched on window length and reset ([`UsageWindow::same_pool_window`]).
-fn extra_contains(extras: &[NamedWindow], slot: &UsageWindow) -> bool {
-    extras.iter().any(|named| {
-        has_known_extra_usage(named)
-            && named
-                .window
-                .as_ref()
-                .is_some_and(|window| window.same_pool_window(slot))
-    })
+/// Present positional slots that no known extra window carries
+/// ([`mirrored_slots`]).
+fn unmatched_slots<'a>(
+    provider: &str,
+    slots: &[Option<&'a UsageWindow>; 3],
+    extras: &[NamedWindow],
+) -> Vec<&'a UsageWindow> {
+    let present: Vec<&'a UsageWindow> = slots.iter().flatten().copied().collect();
+    let known: Vec<&UsageWindow> = extras
+        .iter()
+        .filter(|named| has_known_extra_usage(named))
+        .filter_map(|named| named.window.as_ref())
+        .collect();
+    let mirrored = mirrored_slots(provider, &present, &known);
+    present
+        .into_iter()
+        .zip(mirrored)
+        .filter_map(|(slot, mirrored)| (!mirrored).then_some(slot))
+        .collect()
 }
 
 /// First alphanumeric of a title, uppercased, as the per-family tag.
@@ -2407,7 +2411,7 @@ fn distinct_render_windows<'a>(
 /// reset): the extras are then the canonical, complete dataset, so per-pool
 /// families drive the bar instead of the (possibly cross-family) positional
 /// slots.
-fn pooled_auto(slots: &[Option<&UsageWindow>; 3], extras: &[NamedWindow]) -> bool {
+fn pooled_auto(provider: &str, slots: &[Option<&UsageWindow>; 3], extras: &[NamedWindow]) -> bool {
     let present_extras = extras
         .iter()
         .filter(|named| has_known_extra_usage(named))
@@ -2424,10 +2428,7 @@ fn pooled_auto(slots: &[Option<&UsageWindow>; 3], extras: &[NamedWindow]) -> boo
     if present_extras <= present_positional {
         return false;
     }
-    slots
-        .iter()
-        .flatten()
-        .all(|slot| extra_contains(extras, slot))
+    unmatched_slots(provider, slots, extras).is_empty()
 }
 
 /// Keep every named family, including families whose windows visibility hides.
@@ -2539,12 +2540,7 @@ fn family_windows(
     extras: &[NamedWindow],
 ) -> Vec<FamilyWindows> {
     let mut families: Vec<FamilyWindows> = Vec::new();
-    let mut unmatched: Vec<&UsageWindow> = slots
-        .iter()
-        .flatten()
-        .copied()
-        .filter(|slot| !extra_contains(extras, slot))
-        .collect();
+    let mut unmatched = unmatched_slots(provider, slots, extras);
     if !unmatched.is_empty() {
         unmatched.sort_by_key(|window| window.window_minutes().unwrap_or(i64::MAX));
         let secondary = if unmatched.len() > 1 {
@@ -2627,7 +2623,7 @@ fn expand_pooled(
 ) -> Option<Vec<(String, ProviderRecord)>> {
     let usage = record.usage.as_ref()?;
     let slots = usage.render_slots();
-    let pooled = pooled_auto(&slots, &usage.extra_rate_windows);
+    let pooled = pooled_auto(&record.provider, &slots, &usage.extra_rate_windows);
     let mode = terminal_mode_for_provider(
         config,
         &record.provider,
@@ -3642,7 +3638,7 @@ mod tests {
     }
 
     #[test]
-    fn extra_contains_uses_reset_description_when_timestamp_is_absent() {
+    fn slot_match_uses_reset_description_when_timestamp_is_absent() {
         let slot = UsageWindow {
             used_percent: Some(10.0),
             resets_at: None,
@@ -3676,11 +3672,14 @@ mod tests {
             prepared_index: None,
         };
 
-        assert!(!extra_contains(
-            std::slice::from_ref(&different_reset),
-            &slot
-        ));
-        assert!(extra_contains(std::slice::from_ref(&matching_reset), &slot));
+        let lone = [Some(&slot), None, None];
+        assert_eq!(
+            unmatched_slots("antigravity", &lone, std::slice::from_ref(&different_reset)).len(),
+            1
+        );
+        assert!(
+            unmatched_slots("antigravity", &lone, std::slice::from_ref(&matching_reset)).is_empty()
+        );
 
         let other_slot = UsageWindow {
             used_percent: Some(15.0),
@@ -3717,7 +3716,7 @@ mod tests {
         let slots = [Some(&slot), Some(&other_slot), None];
         let extras = vec![matching_reset, unrelated_one, unrelated_two];
 
-        assert!(!pooled_auto(&slots, &extras));
+        assert!(!pooled_auto("antigravity", &slots, &extras));
     }
 
     #[test]
@@ -3742,7 +3741,7 @@ mod tests {
         let slots = [Some(&measured), None, None];
         let extras = vec![unknown_duplicate, known_other_pool];
 
-        assert!(!pooled_auto(&slots, &extras));
+        assert!(!pooled_auto("antigravity", &slots, &extras));
 
         let families = family_windows("antigravity", &slots, &extras);
         assert_eq!(families[0].primary.used_percent, Some(10.0));

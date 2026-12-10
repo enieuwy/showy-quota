@@ -14,7 +14,8 @@
 //! secondary/tertiary markers).
 
 use crate::codexbar::{
-    extras_are_model_pools, is_errored, is_renderable, NamedWindow, ProviderRecord, UsageWindow,
+    extras_are_model_pools, is_errored, is_renderable, mirrored_slots, NamedWindow, ProviderRecord,
+    UsageWindow,
 };
 use crate::config::RenderConfig;
 use crate::metrics::parse_display_payload;
@@ -378,18 +379,19 @@ pub(crate) fn extras_replace_slots(
     if !extras_are_model_pools(provider) {
         return false;
     }
-    let keys: Vec<&UsageWindow> = extras
+    let measured = extras.iter().filter(|extra| measured_extra(extra)).count();
+    // A `usageKnown:false` placeholder still takes its lane, but it is no
+    // evidence that an extra carries a slot.
+    let known: Vec<&UsageWindow> = extras
         .iter()
-        .filter(|extra| measured_extra(extra))
+        .filter(|extra| extra.usage_known != Some(false) && measured_extra(extra))
         .filter_map(|extra| extra.window.as_ref())
         .collect();
-    let present = slots.iter().flatten().count();
-    !keys.is_empty()
-        && keys.len() > present
-        && slots
-            .iter()
-            .flatten()
-            .all(|window| keys.iter().any(|key| key.same_pool_window(window)))
+    let present: Vec<&UsageWindow> = slots.iter().flatten().copied().collect();
+    measured > present.len()
+        && mirrored_slots(provider, &present, &known)
+            .into_iter()
+            .all(|mirrored| mirrored)
 }
 
 /// Assemble up to four lanes. Slots are semantic: primary/secondary/tertiary
@@ -972,6 +974,31 @@ mod tests {
             "live window promoted into the primary lane"
         );
         assert_eq!(rows[3][9], "0", "secondary lane vacated by promotion");
+    }
+
+    #[test]
+    fn unknown_placeholder_is_no_evidence_for_a_slot() {
+        let window = |used: f64, resets_at: &str| UsageWindow {
+            used_percent: Some(used),
+            resets_at: Some(resets_at.into()),
+            reset_description: None,
+            window_minutes: Some(10_080),
+        };
+        let extra = |window: UsageWindow, usage_known: Option<bool>| NamedWindow {
+            id: None,
+            title: None,
+            window: Some(window),
+            usage_known,
+            last_known_at: None,
+            prepared_index: None,
+        };
+        let slot = window(82.0, "2099-01-22T00:00:00Z");
+        let slots = [Some(&slot), None, None];
+        let extras = [
+            extra(window(0.0, "2099-01-22T00:00:30Z"), Some(false)),
+            extra(window(40.0, "2099-01-23T00:00:00Z"), None),
+        ];
+        assert!(!extras_replace_slots("antigravity", &slots, &extras));
     }
 
     #[test]

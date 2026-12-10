@@ -289,11 +289,11 @@ impl UsageWindow {
         pct(self.used_percent)
     }
 
-    /// Whether `other` is the same quota window for pooling: same length and
-    /// the same reset. Timestamps within a minute match, because CodexBar can
-    /// shift `resetsAt` by a second between fetches; other reset text must
-    /// match exactly.
-    pub(crate) fn same_pool_window(&self, other: &UsageWindow) -> bool {
+    /// Whether `other` has the same length and a reset at most a minute away
+    /// (CodexBar can shift `resetsAt` by a second between fetches). Without two
+    /// timestamps the reset text must match exactly. Only [`mirrored_slots`]
+    /// may treat this as identity, and only for model-pool providers.
+    fn near_pool_window(&self, other: &UsageWindow) -> bool {
         if self.window_minutes() != other.window_minutes() {
             return false;
         }
@@ -830,6 +830,48 @@ pub(crate) fn extras_are_model_pools(provider: &str) -> bool {
     provider == "antigravity"
 }
 
+/// Which positional `slots` an extra window mirrors, one extra per slot.
+/// Exact length + reset pairs come first. A model-pool provider also pairs a
+/// reset up to a minute away (CodexBar jitter), but only when the slot and the
+/// extra each have exactly one such candidate left. Other providers' extras
+/// are independent limits, so a near reset there is not a mirror.
+pub(crate) fn mirrored_slots(
+    provider: &str,
+    slots: &[&UsageWindow],
+    extras: &[&UsageWindow],
+) -> Vec<bool> {
+    let mut mirrored = vec![false; slots.len()];
+    let mut used = vec![false; extras.len()];
+    for (slot, mirror) in slots.iter().zip(mirrored.iter_mut()) {
+        if let Some(index) = (0..extras.len()).find(|&index| {
+            !used[index]
+                && extras[index].window_minutes() == slot.window_minutes()
+                && extras[index].reset_value() == slot.reset_value()
+        }) {
+            used[index] = true;
+            *mirror = true;
+        }
+    }
+    if extras_are_model_pools(provider) {
+        let mut near = Vec::new();
+        for (slot_index, slot) in slots.iter().enumerate() {
+            for (extra_index, extra) in extras.iter().enumerate() {
+                if !mirrored[slot_index] && !used[extra_index] && slot.near_pool_window(extra) {
+                    near.push((slot_index, extra_index));
+                }
+            }
+        }
+        for &(slot_index, extra_index) in &near {
+            if near.iter().filter(|pair| pair.0 == slot_index).count() == 1
+                && near.iter().filter(|pair| pair.1 == extra_index).count() == 1
+            {
+                mirrored[slot_index] = true;
+            }
+        }
+    }
+    mirrored
+}
+
 /// Whether a provider's windows run for calendar months. CodexBar sends
 /// Mistral's spend windows (`Included API`, `Monthly Plan`) with a `resetsAt`
 /// on the 1st of the next month but no `windowMinutes`; without a length no
@@ -934,17 +976,53 @@ pub fn provider_ids_from_records(records: &[ProviderRecord]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    fn reset_window(resets_at: &str) -> super::UsageWindow {
+        serde_json::from_str(&format!(
+            r#"{{"windowMinutes":10080,"usedPercent":10,"resetsAt":"{resets_at}"}}"#
+        ))
+        .expect("window")
+    }
+
     #[test]
-    fn pool_window_match_tolerates_reset_jitter() {
-        let window = |resets_at: &str| -> super::UsageWindow {
-            serde_json::from_str(&format!(
-                r#"{{"windowMinutes":300,"usedPercent":10,"resetsAt":"{resets_at}"}}"#
-            ))
-            .expect("window")
-        };
-        let base = window("2026-12-11T10:00:00Z");
-        assert!(base.same_pool_window(&window("2026-12-11T10:00:01Z")));
-        assert!(!base.same_pool_window(&window("2026-12-11T10:05:00Z")));
+    fn model_pool_mirror_tolerates_reset_jitter() {
+        let slot = reset_window("2026-12-11T10:00:00Z");
+        let jittered = reset_window("2026-12-11T10:00:01Z");
+        let far = reset_window("2026-12-11T10:05:00Z");
+        assert_eq!(
+            super::mirrored_slots("antigravity", &[&slot], &[&jittered]),
+            [true]
+        );
+        assert_eq!(
+            super::mirrored_slots("antigravity", &[&slot], &[&far]),
+            [false]
+        );
+    }
+
+    #[test]
+    fn near_reset_of_an_independent_limit_is_not_a_mirror() {
+        let weekly = reset_window("2026-12-11T10:00:00Z");
+        let scoped = reset_window("2026-12-11T10:00:30Z");
+        assert_eq!(
+            super::mirrored_slots("claude", &[&weekly], &[&scoped]),
+            [false]
+        );
+    }
+
+    #[test]
+    fn one_extra_never_mirrors_two_slots() {
+        let first = reset_window("2026-12-11T10:00:00Z");
+        let second = reset_window("2026-12-11T10:00:30Z");
+        let exact = reset_window("2026-12-11T10:00:00Z");
+        assert_eq!(
+            super::mirrored_slots("antigravity", &[&first, &second], &[&exact]),
+            [true, false]
+        );
+        // Two slots near one extra: neither mirror is unambiguous.
+        let between = reset_window("2026-12-11T10:00:15Z");
+        assert_eq!(
+            super::mirrored_slots("antigravity", &[&first, &second], &[&between]),
+            [false, false]
+        );
     }
 
     use super::*;
