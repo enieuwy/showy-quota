@@ -600,18 +600,10 @@ fn read_cache_snapshot(
     showy_quota_zellij_core::cache::CacheReadError,
 > {
     use showy_quota_zellij_core::cache::{
-        cache_paths_from_env, freshness_from_parts_filtered, stale_after_seconds_from_env,
+        freshness_from_parts_filtered, read_cache_transport_from_env, stale_after_seconds_from_env,
     };
     use showy_quota_zellij_core::codexbar::{parse_usage_payload, valid_provider_id};
-    let paths = cache_paths_from_env();
-    let raw = std::fs::read(&paths.usage_file).map_err(|source| {
-        showy_quota_zellij_core::cache::CacheReadError::for_path(paths.usage_file.clone(), source)
-    })?;
-    let mtime = std::fs::metadata(&paths.usage_file)
-        .ok()
-        .and_then(|metadata| metadata.modified().ok())
-        .map(showy_quota_zellij_core::cache::system_time_epoch);
-    let transport = showy_quota_zellij_core::codexbar::unwrap_cache_transport(raw);
+    let (transport, mtime) = read_cache_transport_from_env()?;
     let visible: Vec<String> = parse_usage_payload(&transport.payload)
         .unwrap_or_default()
         .iter()

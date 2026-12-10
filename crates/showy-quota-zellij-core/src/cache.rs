@@ -152,7 +152,7 @@ pub fn read_cache_from_env(now_epoch: i64) -> Result<CacheSnapshot, CacheReadErr
 }
 
 /// Read the transport without imposing a surface's freshness policy.
-pub(crate) fn read_cache_transport_from_env(
+pub fn read_cache_transport_from_env(
 ) -> Result<(crate::codexbar::CacheTransport, Option<i64>), CacheReadError> {
     let paths = cache_paths_from_env();
     // Payload and source share one atomic publish; never read metadata from
