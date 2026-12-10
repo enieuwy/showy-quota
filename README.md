@@ -1,6 +1,6 @@
 # showy-quota
 
-Always-on AI plan quota strips for **[SketchyBar](https://github.com/FelixKratz/SketchyBar)**, **[Zellij](https://github.com/zellij-org/zellij)**, **[tmux](https://github.com/tmux/tmux)**, and **[Tern](https://docs.stencil.so/tern/)**,
+Always-on AI plan quota strips for **[SketchyBar](https://github.com/FelixKratz/SketchyBar)**, **[Zellij](https://github.com/zellij-org/zellij)**, and **[tmux](https://github.com/tmux/tmux)**,
 driven by [CodexBar](https://github.com/steipete/CodexBar).
 
 Beautiful, themeable, minimal.
@@ -10,16 +10,6 @@ Beautiful, themeable, minimal.
 </p>
 
 <p align="center"><sub>showy-quota running across SketchyBar and a Zellij terminal on macOS</sub></p>
-
-<br>
-
-<p align="center"><b>Ring variants</b></p>
-
-<p align="center">
-  <img src="docs/images/ring-variants.png" alt="Ring variants: the SketchyBar fork's ring strip with a Command Code hover popup, and the Tern mobile app on an iPhone with its ring tiles and Claude's details open in the floating card" width="960">
-</p>
-
-<p align="center"><sub>The SketchyBar fork's ring strip and hover popup, and the same rings as tiles in the Tern mobile app</sub></p>
 
 ---
 
@@ -37,8 +27,7 @@ bin/showy-quota-fetch     ←  shared cache envelope + flock + last-known-good
        ├──► adapters/sketchybar/plugins/showy_quota.sh    (native SketchyBar rows/rings + icons)
        ├──► bin/showy-quota-tmux-bar             (tmux #[…] markup for status-right)
        ├──► bin/showy-quota-zellij-bar           (advanced zjstatus pipe segment)
-       ├──► adapters/agent-cli/showy-quota-statusline  (agent-CLI status line strip)
-       └──► adapters/tern/                       (Tern plugin: status line + breakdown pane)
+       └──► adapters/agent-cli/showy-quota-statusline  (agent-CLI status line strip)
 ```
 
 ### Features
@@ -48,6 +37,20 @@ bin/showy-quota-fetch     ←  shared cache envelope + flock + last-known-good
 - **Themeable:** Ships with Catppuccin, Nord, Dracula, Tokyo Night, and others.
 - **Low overhead:** Host bars share one cached fetcher; Zellij can use a single WASM artifact.
 - **Ring mode (SketchyBar, optional):** One ring per model family with the provider logo inside, stacked bars for shorter windows, and a hover popup per provider. Rows stay the default; ring mode needs the [SketchyBar fork](https://github.com/enieuwy/SketchyBar) (see [SketchyBar wiring](#sketchybar-wiring)).
+
+### Surfaces
+
+| Surface | Status | Needs |
+|---|---|---|
+| SketchyBar rows | Supported | Stock SketchyBar |
+| tmux | Supported | tmux; TPM is optional |
+| Zellij plugin (`showy-quota-zellij.wasm`) | Supported | Zellij 0.45.1 or newer |
+| Zellij through zjstatus | Supported, advanced | zjstatus and the shell feeder |
+| Agent CLI status line | Supported | A CLI with a command-backed status line |
+| SketchyBar ring mode | Experimental | The [SketchyBar fork](https://github.com/enieuwy/SketchyBar); upstream PRs [#816](https://github.com/FelixKratz/SketchyBar/pull/816) and [#817](https://github.com/FelixKratz/SketchyBar/pull/817) are still open |
+| Waybar and Polybar | New in 0.10.0 | Reports from real panels are welcome |
+
+Experimental and new surfaces can change between releases.
 
 ## Quickstart
 
@@ -166,6 +169,12 @@ plugin falls back to rows.
 </p>
 
 <p align="center"><sub>Ring mode: the strip, and the popup when you point at a provider</sub></p>
+
+<p align="center">
+  <img src="docs/images/ring-variants.png" alt="Ring variants: the SketchyBar fork's ring strip with a Claude popup, and the Tern mobile app on an iPhone with ring tiles and Claude's details open" width="960">
+</p>
+
+<p align="center"><sub>The same ring data on the SketchyBar fork and in a Tern plugin. The Tern plugin is a separate project.</sub></p>
 
 ### Zellij wiring
 
