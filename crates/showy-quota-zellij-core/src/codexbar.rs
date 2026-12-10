@@ -840,15 +840,42 @@ pub(crate) fn mirrored_slots(
     slots: &[&UsageWindow],
     extras: &[&UsageWindow],
 ) -> Vec<bool> {
+    mirrored_slots_among(provider, slots, extras, &[])
+}
+
+/// [`mirrored_slots`] for a surface that also holds windows without live
+/// usage (`usageKnown:false` placeholders, last-known windows). Such an
+/// `exact_only` window pairs with the slot that has its own length and
+/// reset, after the live `extras` took their exact pairs. A near reset is
+/// never evidence for it.
+pub(crate) fn mirrored_slots_among(
+    provider: &str,
+    slots: &[&UsageWindow],
+    extras: &[&UsageWindow],
+    exact_only: &[&UsageWindow],
+) -> Vec<bool> {
+    let same_window = |slot: &UsageWindow, extra: &UsageWindow| {
+        extra.window_minutes() == slot.window_minutes() && extra.reset_value() == slot.reset_value()
+    };
     let mut mirrored = vec![false; slots.len()];
     let mut used = vec![false; extras.len()];
     for (slot, mirror) in slots.iter().zip(mirrored.iter_mut()) {
-        if let Some(index) = (0..extras.len()).find(|&index| {
-            !used[index]
-                && extras[index].window_minutes() == slot.window_minutes()
-                && extras[index].reset_value() == slot.reset_value()
-        }) {
+        if let Some(index) =
+            (0..extras.len()).find(|&index| !used[index] && same_window(slot, extras[index]))
+        {
             used[index] = true;
+            *mirror = true;
+        }
+    }
+    let mut exact_only_used = vec![false; exact_only.len()];
+    for (slot, mirror) in slots.iter().zip(mirrored.iter_mut()) {
+        if *mirror {
+            continue;
+        }
+        if let Some(index) = (0..exact_only.len())
+            .find(|&index| !exact_only_used[index] && same_window(slot, exact_only[index]))
+        {
+            exact_only_used[index] = true;
             *mirror = true;
         }
     }

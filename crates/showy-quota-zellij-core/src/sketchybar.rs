@@ -14,8 +14,8 @@
 //! secondary/tertiary markers).
 
 use crate::codexbar::{
-    extras_are_model_pools, is_errored, is_renderable, mirrored_slots, NamedWindow, ProviderRecord,
-    UsageWindow,
+    extras_are_model_pools, is_errored, is_renderable, mirrored_slots_among, NamedWindow,
+    ProviderRecord, UsageWindow,
 };
 use crate::config::RenderConfig;
 use crate::metrics::parse_display_payload;
@@ -367,10 +367,11 @@ fn measured_extra(extra: &NamedWindow) -> bool {
 
 /// Whether a provider's measured extras replace its positional `slots`: a
 /// model-pool provider ([`extras_are_model_pools`]) whose every present slot
-/// is mirrored by a measured extra (same length and reset), and whose extras
-/// carry more pools than the slots expose (mirror of `render.rs::pooled_auto`).
-/// The SketchyBar rows and the state document's provider windows both ask
-/// here, so the slots never show twice beside their mirrors.
+/// is mirrored by a measured extra ([`mirrored_slots_among`]), and whose
+/// extras carry more pools than the slots expose (mirror of
+/// `render.rs::pooled_auto`). The SketchyBar rows and the state document's
+/// provider windows both ask here, so the slots never show twice beside
+/// their mirrors.
 pub(crate) fn extras_replace_slots(
     provider: &str,
     slots: &[Option<&UsageWindow>; 3],
@@ -379,18 +380,25 @@ pub(crate) fn extras_replace_slots(
     if !extras_are_model_pools(provider) {
         return false;
     }
-    let measured = extras.iter().filter(|extra| measured_extra(extra)).count();
-    // A `usageKnown:false` placeholder or a last-known window still takes its
-    // lane, but only a live extra is evidence that it carries a slot (the
-    // terminal renderers match on the same filter).
-    let known: Vec<&UsageWindow> = extras
-        .iter()
-        .filter(|extra| has_known_extra_usage(extra))
-        .filter_map(|extra| extra.window.as_ref())
-        .collect();
+    // Only a live extra is evidence for a slot whose reset is merely near
+    // (the terminal renderers match on the same filter). A `usageKnown:false`
+    // placeholder or a last-known window with a slot's own length and reset
+    // is still that slot's pool, so a family CodexBar could not measure for a
+    // moment keeps its lanes.
+    let mut live: Vec<&UsageWindow> = Vec::new();
+    let mut quiet: Vec<&UsageWindow> = Vec::new();
+    for extra in extras.iter().filter(|extra| measured_extra(extra)) {
+        if let Some(window) = extra.window.as_ref() {
+            if has_known_extra_usage(extra) {
+                live.push(window);
+            } else {
+                quiet.push(window);
+            }
+        }
+    }
     let present: Vec<&UsageWindow> = slots.iter().flatten().copied().collect();
-    measured > present.len()
-        && mirrored_slots(provider, &present, &known)
+    live.len() + quiet.len() > present.len()
+        && mirrored_slots_among(provider, &present, &live, &quiet)
             .into_iter()
             .all(|mirrored| mirrored)
 }
@@ -1009,6 +1017,41 @@ mod tests {
         let extras = [
             extra(window(82.0, "2099-01-22T00:00:01Z"), None),
             last_known(window(80.0, "2099-01-22T00:00:30Z")),
+        ];
+        assert!(extras_replace_slots("antigravity", &slots, &extras));
+    }
+
+    #[test]
+    fn placeholder_with_the_slots_own_reset_keeps_the_family() {
+        // CodexBar could not measure the Claude + GPT pool for a moment: its
+        // extras are `usageKnown:false`, and the weekly one still has the
+        // secondary slot's length and reset.
+        let window = |used: f64, resets_at: &str| UsageWindow {
+            used_percent: Some(used),
+            resets_at: Some(resets_at.into()),
+            reset_description: None,
+            window_minutes: Some(10_080),
+        };
+        let session = |used: f64, resets_at: &str| UsageWindow {
+            window_minutes: Some(300),
+            ..window(used, resets_at)
+        };
+        let extra = |window: UsageWindow, usage_known: Option<bool>| NamedWindow {
+            id: None,
+            title: None,
+            window: Some(window),
+            usage_known,
+            last_known_at: None,
+            prepared_index: None,
+        };
+        let gemini = window(100.0, "2099-01-03T00:00:00Z");
+        let claude = window(82.0, "2099-01-02T00:00:00Z");
+        let slots = [Some(&gemini), Some(&claude), None];
+        let extras = [
+            extra(session(35.0, "2099-01-01T03:00:00Z"), None),
+            extra(window(100.0, "2099-01-03T00:00:00Z"), None),
+            extra(session(0.0, "2099-01-01T04:00:00Z"), Some(false)),
+            extra(window(0.0, "2099-01-02T00:00:00Z"), Some(false)),
         ];
         assert!(extras_replace_slots("antigravity", &slots, &extras));
     }
