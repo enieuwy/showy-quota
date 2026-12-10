@@ -19,7 +19,7 @@ use crate::codexbar::{
 };
 use crate::config::RenderConfig;
 use crate::metrics::parse_display_payload;
-use crate::render::{format_countdown, RenderError};
+use crate::render::{format_countdown, has_known_extra_usage, RenderError};
 use crate::reset::{minutes_until, reset_epoch};
 
 pub const LANE_COUNT: usize = 4;
@@ -380,11 +380,12 @@ pub(crate) fn extras_replace_slots(
         return false;
     }
     let measured = extras.iter().filter(|extra| measured_extra(extra)).count();
-    // A `usageKnown:false` placeholder still takes its lane, but it is no
-    // evidence that an extra carries a slot.
+    // A `usageKnown:false` placeholder or a last-known window still takes its
+    // lane, but only a live extra is evidence that it carries a slot (the
+    // terminal renderers match on the same filter).
     let known: Vec<&UsageWindow> = extras
         .iter()
-        .filter(|extra| extra.usage_known != Some(false) && measured_extra(extra))
+        .filter(|extra| has_known_extra_usage(extra))
         .filter_map(|extra| extra.window.as_ref())
         .collect();
     let present: Vec<&UsageWindow> = slots.iter().flatten().copied().collect();
@@ -977,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_placeholder_is_no_evidence_for_a_slot() {
+    fn only_live_extras_are_evidence_for_a_slot() {
         let window = |used: f64, resets_at: &str| UsageWindow {
             used_percent: Some(used),
             resets_at: Some(resets_at.into()),
@@ -992,6 +993,10 @@ mod tests {
             last_known_at: None,
             prepared_index: None,
         };
+        let last_known = |window: UsageWindow| NamedWindow {
+            last_known_at: Some(1),
+            ..extra(window, None)
+        };
         let slot = window(82.0, "2099-01-22T00:00:00Z");
         let slots = [Some(&slot), None, None];
         let extras = [
@@ -999,6 +1004,13 @@ mod tests {
             extra(window(40.0, "2099-01-23T00:00:00Z"), None),
         ];
         assert!(!extras_replace_slots("antigravity", &slots, &extras));
+        // A fresh jittered mirror stays unambiguous beside a last-known window
+        // with a near reset, as in the terminal renderers.
+        let extras = [
+            extra(window(82.0, "2099-01-22T00:00:01Z"), None),
+            last_known(window(80.0, "2099-01-22T00:00:30Z")),
+        ];
+        assert!(extras_replace_slots("antigravity", &slots, &extras));
     }
 
     #[test]

@@ -2315,7 +2315,7 @@ fn pool_families<'a>(
 /// window the fetcher kept after CodexBar stopped sending it
 /// (`showyQuotaLastKnownAt`) reads as unknown there, like a `usageKnown:false`
 /// placeholder: an empty lane, never last-known numbers drawn as live.
-fn has_known_extra_usage(named: &NamedWindow) -> bool {
+pub(crate) fn has_known_extra_usage(named: &NamedWindow) -> bool {
     named.usage_known != Some(false)
         && named.last_known_at.is_none()
         && named
