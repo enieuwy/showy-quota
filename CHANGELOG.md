@@ -6,17 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
-- SketchyBar: when `showy-quota-render` is missing, the plugin clears a
-  ring strip completely. Before, it removed only each unit's label spacer,
-  so the bars painted over the next ring and the rings stayed frozen.
-- Mistral's windows (`Included API`, `Monthly Plan`) get a pace mark on
-  every surface. CodexBar sends them with a reset on the 1st of the next
-  month but no window length; showy-quota now reads a Mistral window that
-  resets at midnight on the 1st as one calendar month long, so its length
-  shows as `31d` (or the month's days) instead of `?`.
-
-## [0.10.0] — 2026-11-10
+## [0.10.0] — 2026-12-11
 
 ### Upgrading
 - Custom themes now use declarative JSON, not executable `.env` files.
@@ -35,7 +25,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   draws `claude.p0` ("Fable only") or `cursor.p0` (Grok Bot) by default.
   Select them with `SHOWY_QUOTA_SKETCHYBAR_EXTRA_WINDOWS` (see Added), for
   example `cursor.cursor-grok-bot@grok` for Grok Bot as its own ring with its
-  CodexBar logo. Tern tiles follow the same setting.
+  CodexBar logo.
 
 ### Added
 - Native Linux status-bar integration. `bin/showy-quota-waybar` emits one
@@ -128,9 +118,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `zellij-tile` moved 0.45.0 → 0.45.1. The plugin's `wasm32-wasip1` normal
   dependency graph stays at 160 crates. `cargo audit` produces identical output
   with and without an ignore list, so `.cargo/audit.toml` still waives nothing.
-- `libz-sys` (through `zellij-tile`'s `curl-sys`) moved 1.1.28 → 1.1.32 for
+- `libz-sys` (through `zellij-tile`'s `curl-sys`) moved 1.1.28 → 1.1.33 for
   RUSTSEC-2026-0418 (its build script leaked environment variables into the
-  build directory). Lockfile only; `cargo audit` is clean again.
+  build directory) and RUSTSEC-2026-0544 (heap buffer overflow). `serde_json`
+  moved 1.0.151 → 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and `url` moved 2.5.8 → 2.5.9 (RUSTSEC-2026-0592).
+  Lockfile only; `cargo audit` reports no vulnerability.
 - The SketchyBar ring logo now comes from the same choice as the rows icon:
   the `sketchybar-app-font` glyph when
   `SHOWY_QUOTA_SKETCHYBAR_PROVIDER_ICON_MODE=font` maps one, otherwise the
@@ -193,6 +186,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   included) no longer forks once per config variable.
 
 ### Fixed
+- SketchyBar: when `showy-quota-render` is missing, the plugin clears a
+  ring strip completely. Before, it removed only each unit's label spacer,
+  so the bars painted over the next ring and the rings stayed frozen.
+- Mistral's windows (`Included API`, `Monthly Plan`) get a pace mark on
+  every surface. CodexBar sends them with a reset on the 1st of the next
+  month but no window length; showy-quota now reads a Mistral window that
+  resets at midnight on the 1st as one calendar month long, so its length
+  shows as `31d` (or the month's days) instead of `?`.
+- Model-pool providers (Antigravity): a headline window and the named extra
+  window that mirrors it still pair when CodexBar reports their resets up to
+  a minute apart, so the windows do not draw beside their own mirrors. Exact
+  length and reset pairs come first, one extra window pairs with one headline
+  window, and an independent limit with a near reset is not a mirror. A
+  placeholder (`usageKnown: false`) or last-known extra window pairs only on
+  its exact length and reset, so a pool CodexBar could not measure for a
+  moment keeps its SketchyBar lanes.
+- Lowering `SHOWY_QUOTA_MAX_USAGE_JSON_BYTES` no longer quarantines a valid
+  cache as corrupt. The fetcher judges corruption against the built-in size
+  limit, not the configured one.
+- `showy-quota-render --from-cache` reads the cache under the usage JSON size
+  limit. Before, it read a file of any size.
 - A SketchyBar extra window that CodexBar stops sending no longer
   disappears. CodexBar drops a window when its second endpoint fails
   (Cursor's Grok Bot comes from `get-sand-usage-status`), so a selected
@@ -201,7 +215,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   CodexBar sends it again or its reset passes (one window length when the
   reset does not parse); a kept window never grows a record past the larger
   of the two CodexBar sent, nor the payload past its cap. The SketchyBar rows
-  and ring and the Tern pane (tiles and rows) draw it stale: grey with no
+  and ring draw it stale: grey with no
   pace, never blocking or blocked, and as a stale unit with its own age in
   the popup when it is a unit of its own. It
   never counts as a provider's worst window or raises a low-quota alert. The
