@@ -4345,6 +4345,25 @@ esac"#);
     }
 
     #[test]
+    fn lowered_size_cap_keeps_the_last_known_good_cache() {
+        let dir = TestDir::new();
+        let mut config = dir.config();
+        ensure_cache_dir(&config).expect("cache directory");
+        let payload = format!(
+            r#"[{{"provider":"codex","usage":{{"primary":{{"usedPercent":25}}}},"pad":"{}"}}]"#,
+            "x".repeat(8192)
+        );
+        std::fs::write(&config.usage_file, payload).expect("valid cache");
+        config.max_usage_json_bytes = 1024;
+        assert!(
+            !cache_is_valid(&config),
+            "the lowered cap still forces a refresh"
+        );
+        quarantine_invalid_cache(&config);
+        assert!(config.usage_file.exists());
+    }
+
+    #[test]
     fn provider_transport_keeps_array_and_rejects_mismatched_or_duplicate_records() {
         let payload = br#"[{"provider":"codex","usage":{"primary":{"usedPercent":25}}}]"#;
         validate_provider_payload(payload, "codex", MAX_USAGE_JSON_BYTES).expect("provider array");
