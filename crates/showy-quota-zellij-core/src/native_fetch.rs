@@ -744,7 +744,14 @@ fn emit_cache(config: &Config) -> Result<i32, String> {
 }
 
 fn quarantine_invalid_cache(config: &Config) {
-    if !config.usage_file.exists() || cache_is_valid(config) {
+    // Judge corruption against the hard cap, not the configured one: a cache
+    // that is merely larger than a lowered SHOWY_QUOTA_MAX_USAGE_JSON_BYTES
+    // stays the last-known-good copy until a refresh replaces it.
+    if !config.usage_file.exists()
+        || read_limited(&config.usage_file, MAX_USAGE_JSON_BYTES)
+            .and_then(|bytes| validate_cache(&bytes, MAX_USAGE_JSON_BYTES))
+            .is_ok()
+    {
         return;
     }
     let target = PathBuf::from(format!(
