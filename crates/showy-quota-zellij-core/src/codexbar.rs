@@ -289,6 +289,26 @@ impl UsageWindow {
         pct(self.used_percent)
     }
 
+    /// Whether `other` is the same quota window for pooling: same length and
+    /// the same reset. Timestamps within a minute match, because CodexBar can
+    /// shift `resetsAt` by a second between fetches; other reset text must
+    /// match exactly.
+    pub(crate) fn same_pool_window(&self, other: &UsageWindow) -> bool {
+        if self.window_minutes() != other.window_minutes() {
+            return false;
+        }
+        let epoch = |window: &UsageWindow| {
+            window
+                .resets_at
+                .as_deref()
+                .and_then(crate::reset::parse_offset_datetime)
+        };
+        match (epoch(self), epoch(other)) {
+            (Some(a), Some(b)) => a.abs_diff(b) <= 60,
+            _ => self.reset_value() == other.reset_value(),
+        }
+    }
+
     pub fn reset_value(&self) -> Option<&str> {
         self.resets_at
             .as_deref()
@@ -914,6 +934,19 @@ pub fn provider_ids_from_records(records: &[ProviderRecord]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pool_window_match_tolerates_reset_jitter() {
+        let window = |resets_at: &str| -> super::UsageWindow {
+            serde_json::from_str(&format!(
+                r#"{{"windowMinutes":300,"usedPercent":10,"resetsAt":"{resets_at}"}}"#
+            ))
+            .expect("window")
+        };
+        let base = window("2026-12-11T10:00:00Z");
+        assert!(base.same_pool_window(&window("2026-12-11T10:00:01Z")));
+        assert!(!base.same_pool_window(&window("2026-12-11T10:05:00Z")));
+    }
+
     use super::*;
 
     /// Cursor with its Grok Bot extra (7d, resets at `grok_reset`), as the

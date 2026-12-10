@@ -2330,14 +2330,14 @@ fn has_known_extra_usage(named: &NamedWindow) -> bool {
 }
 
 /// True when a positional slot is already carried by a known extra window,
-/// matched on the render-window dedup key (windowMinutes + canonical reset).
+/// matched on window length and reset ([`UsageWindow::same_pool_window`]).
 fn extra_contains(extras: &[NamedWindow], slot: &UsageWindow) -> bool {
     extras.iter().any(|named| {
         has_known_extra_usage(named)
-            && named.window.as_ref().is_some_and(|window| {
-                window.window_minutes() == slot.window_minutes()
-                    && window.reset_value() == slot.reset_value()
-            })
+            && named
+                .window
+                .as_ref()
+                .is_some_and(|window| window.same_pool_window(slot))
     })
 }
 

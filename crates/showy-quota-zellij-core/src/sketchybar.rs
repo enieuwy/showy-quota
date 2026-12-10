@@ -378,11 +378,10 @@ pub(crate) fn extras_replace_slots(
     if !extras_are_model_pools(provider) {
         return false;
     }
-    let keys: Vec<(Option<i64>, Option<&str>)> = extras
+    let keys: Vec<&UsageWindow> = extras
         .iter()
         .filter(|extra| measured_extra(extra))
         .filter_map(|extra| extra.window.as_ref())
-        .map(|window| (window.window_minutes(), window.resets_at.as_deref()))
         .collect();
     let present = slots.iter().flatten().count();
     !keys.is_empty()
@@ -390,7 +389,7 @@ pub(crate) fn extras_replace_slots(
         && slots
             .iter()
             .flatten()
-            .all(|window| keys.contains(&(window.window_minutes(), window.resets_at.as_deref())))
+            .all(|window| keys.iter().any(|key| key.same_pool_window(window)))
 }
 
 /// Assemble up to four lanes. Slots are semantic: primary/secondary/tertiary
