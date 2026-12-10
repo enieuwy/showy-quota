@@ -1224,7 +1224,7 @@ else
     fail "diagnose --redact hides local paths and URL hosts but keeps port, theme and counts" "${redact_out}"
 fi
 # No absolute path may survive anywhere in a redacted paste.
-if printf '%s' "${redact_out}" | jq -r '[paths(type == "string") as $p | getpath($p)] | map(select(startswith("/"))) | length' | grep -qx 0; then
+if [[ "$(printf '%s' "${redact_out}" | jq -r '[paths(type == "string") as $p | getpath($p)] | map(select(startswith("/"))) | length')" == 0 ]]; then
     ok "diagnose --redact leaves no absolute path in the payload"
 else
     fail "diagnose --redact leaves no absolute path in the payload" \
@@ -5302,7 +5302,7 @@ rc=0
 log_sink_body=$(cat "${log_sink_file}" 2>/dev/null)
 assert_contains "log sink records the failing provider and its exit code" \
     "codexbar usage --provider codex failed (rc=124)" "${log_sink_body}"
-if printf '%s\n' "${log_sink_body}" | sed -n '1p' | grep -q '^[0-9][0-9]* \[showy-quota:[0-9][0-9]*\] '; then
+if grep -q '^[0-9][0-9]* \[showy-quota:[0-9][0-9]*\] ' <<<"${log_sink_body%%$'\n'*}"; then
     ok "log sink stamps each line with an epoch and a pid"
 else
     fail "log sink stamps each line with an epoch and a pid" "first=$(printf '%s\n' "${log_sink_body}" | sed -n '1p')"
