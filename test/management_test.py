@@ -167,6 +167,30 @@ class ManagementTests(unittest.TestCase):
             self.command("tmux", "sync", "--socket", socket)
             self.assertEqual(printed_binding(), original)
 
+    def test_tmux_restores_popup_key_bindings_in_tmux_syntax(self):
+        with self.tmux_server() as (socket, tmux):
+            def bindings():
+                return tmux("list-keys", "-T", "prefix")
+
+            tmux("bind-key", "-T", "prefix", "F9", "split-window", "\\;", "set-option", "-g", "@leaked", "yes")
+            tmux("bind-key", "-r", "-T", "prefix", "F10", "display-popup", 'echo "$HOME" ${USER} \'$x\'')
+            # `/` is the documented popup key; its default binding holds a { } block.
+            for key in ("F9", "F10", "/"):
+                with self.subTest(key=key):
+                    before = bindings()
+                    tmux("set-option", "-g", "@showy-quota-popup-key", key)
+                    self.command("tmux", "sync", "--socket", socket)
+                    self.assertIn("CodexBar usage", bindings())
+                    # Another popup key fails after the old binding is restored.
+                    managed = bindings()
+                    tmux("set-option", "-g", "@showy-quota-popup-key", "NoSuchKey")
+                    self.command("tmux", "sync", "--socket", socket, success=False)
+                    self.assertEqual(bindings(), managed)
+                    tmux("set-option", "-g", "@showy-quota-popup-key", "off")
+                    self.command("tmux", "sync", "--socket", socket)
+                    self.assertEqual(bindings(), before)
+            self.assertEqual(tmux("show-options", "-gqv", "@leaked"), "")
+
     def test_tmux_move_update_off_restore(self):
         socket_dir = ROOT / ".t"
         socket_dir.mkdir(exist_ok=True)

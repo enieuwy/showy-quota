@@ -14,6 +14,15 @@ STATE_KEY = "@showy-quota-managed-state"
 PRINTED_DOLLAR = re.compile(r"\\(\$[A-Za-z_{])")
 
 
+def binding_command(key, line):
+    """Return the argv that puts back a binding saved from list-keys."""
+    if not line:
+        return ["unbind-key", "-T", "prefix", key]
+    # The line is tmux syntax (`\;`, `{ }`, tmux quoting), not shell words, so
+    # tmux has to parse it. if-shell does that without expanding formats.
+    return ["if-shell", "-F", "1", line]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("sync", "doctor"))
@@ -128,7 +137,7 @@ def main():
     binding = read_binding(old_key) if old_key else ""
     if old_key and binding == old_popup.get("managed"):
         if old_key != popup_key:
-            commands.append(shlex.split(old_popup["original"]) if old_popup.get("original") else ["unbind-key", "-T", "prefix", old_key])
+            commands.append(binding_command(old_key, old_popup.get("original")))
     popup = None
     if popup_key:
         current_binding = read_binding(popup_key)
@@ -173,7 +182,7 @@ def main():
                     run(*command)
                     undo.append(("option", key, old, command[3]))
                 else:
-                    key = command[3]
+                    key = old_key if command[0] == "if-shell" else command[3]
                     old = read_binding(key)
                     run(*command)
                     current = read_binding(key)
@@ -189,8 +198,7 @@ def main():
                         if run("show-options", "-gqv", key) == applied:
                             run("set-option", "-gq", key, original)
                     elif read_binding(key) == applied:
-                        restore = shlex.split(original) if original else ["unbind-key", "-T", "prefix", key]
-                        run(*restore)
+                        run(*binding_command(key, original))
                 except (ValueError, OSError) as recovery_error:
                     recovery_errors.append(str(recovery_error))
             if recovery_errors:

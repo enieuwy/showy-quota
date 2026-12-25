@@ -36,6 +36,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   sync with a popup key. That release prints `$NAME` as `\$NAME`, so the saved
   state failed to parse, `off` could not restore anything, and each rewrite of a
   status side added one backslash to values such as `#(echo $USER)`.
+- `showy-quota tmux sync` restores the popup key's previous binding exactly. A
+  binding with several commands was cut to its first one while the rest ran at
+  once, `$` in quotes gained a backslash, and `off` failed when the key was the
+  documented `/`, whose tmux default holds a `{ }` block.
 
 ## [0.10.0] — 2026-12-11
 
