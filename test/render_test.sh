@@ -8044,6 +8044,15 @@ if [[ "${check_text}" == *"config issues: 2"* && "${check_text}" == *"effective=
 else
     fail "diagnose text includes issue count and fallback" "${check_text}"
 fi
+# These four work from config.env, so the checker must not call them ignored.
+printf '%s\n' 'SHOWY_QUOTA_PROMPT_FETCH=1' 'SHOWY_QUOTA_DEBUG=0' \
+    'SHOWY_QUOTA_LOG_FILE=/tmp/showy-quota.log' 'SHOWY_QUOTA_CORRUPT_CACHE_RETENTION=1' \
+    > "${check_xdg}/showy-quota/config.env"
+check_rc=0
+check_out=$(env XDG_CONFIG_HOME="${check_xdg}" SHOWY_QUOTA_NO_CONFIG= \
+    SHOWY_QUOTA_CACHE_DIR="${check_cache}" "${REPO_ROOT}/bin/showy-quota" --check-config --json) || check_rc=$?
+assert_equals "config checker accepts every documented config.env setting" "0 []" \
+    "${check_rc} $(printf '%s' "${check_out}" | jq -c '[.issues[].key]')"
 printf '%s\n' 'SHOWY_QUOTA_CODEXBAR_BIN="/private/config-check-secret/bin; bad"' \
     'SHOWY_QUOTA_MANAGE_SERVE=perhaps' 'SHOWY_QUOTA_PALETTE_BG=badhex' \
     'SHOWY_QUOTA_PNG_BAR_W=99999' > "${check_xdg}/showy-quota/config.env"

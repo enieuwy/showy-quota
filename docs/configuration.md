@@ -131,3 +131,7 @@ Generated from `share/config-manifest.json`.
 | SHOWY_QUOTA_ZELLIJ_PERMISSIONS_FILE | — | string |  | shell | Zellij permissions file. |
 | SHOWY_QUOTA_NO_CONFIG | — | string |  | shell | No config. |
 | SHOWY_QUOTA_NOW_EPOCH | — | integer | None | shell | Override the clock for deterministic fixture rendering. |
+| SHOWY_QUOTA_PROMPT_FETCH | — | boolean | 0 | shell | Let showy-quota prompt fetch when the refresh window has passed. |
+| SHOWY_QUOTA_DEBUG | — | boolean | 0 | shell | Print fetch diagnostics to standard error. |
+| SHOWY_QUOTA_LOG_FILE | — | string |  | shell | Append fetch diagnostics to this file. |
+| SHOWY_QUOTA_CORRUPT_CACHE_RETENTION | — | integer | 3 | shell | Number of quarantined corrupt cache files to keep. |

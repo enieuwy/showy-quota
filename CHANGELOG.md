@@ -57,6 +57,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   instead of an empty value.
 - `showy-quota --diagnose --json` probes the `SHOWY_QUOTA_CODEXBAR_BIN` set in
   `config.env`, as the text report does, instead of `codexbar` on `PATH`.
+- `SHOWY_QUOTA_PROMPT_FETCH`, `SHOWY_QUOTA_DEBUG`, `SHOWY_QUOTA_LOG_FILE`, and
+  `SHOWY_QUOTA_CORRUPT_CACHE_RETENTION` work from `config.env`, but
+  `--check-config` called them "unknown_key (ignored)" and exited 1, and
+  `config set` refused them. They are now in the configuration reference.
 
 ## [0.10.0] — 2026-12-11
 
