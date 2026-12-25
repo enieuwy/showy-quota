@@ -788,18 +788,16 @@ fn error_unit(
     };
     // The fetch keeps the previous cache’s usage beside a fresh error, so an
     // errored provider can still show its last-known arc, dimmed grey. The
-    // arc is the longest window’s, like the live ring.
+    // arc is the longest window’s, like the live ring; ties keep slot order
+    // (`max_by_key` returns the last maximum, hence the reversed walk).
     let last_remaining = prepared
         .positional
         .iter()
         .flatten()
         .map(|&index| &prepared.windows[index])
         .filter(|window| window.usage_known)
-        .max_by(|a, b| {
-            a.window_minutes
-                .cmp(&b.window_minutes)
-                .then_with(|| b.used_percent.cmp(&a.used_percent))
-        })
+        .rev()
+        .max_by_key(|window| window.window_minutes)
         .and_then(|window| window.remaining_percent)
         .map(i64::from);
     let last_at = last_remaining.and_then(|_| {
@@ -1348,6 +1346,24 @@ mod tests {
         assert_eq!(error.last_remaining, Some(73));
         assert_eq!(error.last_at.as_deref(), Some("21:40"));
         assert!(units[0].note.contains("last known 73% at 21:40"));
+    }
+
+    #[test]
+    fn an_errored_arc_is_the_window_the_live_ring_drew() {
+        let usage = format!(
+            r#""usage":{{
+                "primary":{{"usedPercent":43.0,"resetsAt":"{r}","windowMinutes":43200}},
+                "secondary":{{"usedPercent":45.0,"resetsAt":"{r}","windowMinutes":43200}},
+                "tertiary":{{"usedPercent":0.0,"resetsAt":"{r}","windowMinutes":43200}}}}"#,
+            r = reset_at(20_000)
+        );
+        let live = units(&format!(r#"[{{"provider":"cursor",{usage}}}]"#));
+        let errored = units(&format!(
+            r#"[{{"provider":"cursor","error":{{"message":"connect timed out"}},{usage}}}]"#
+        ));
+        assert_eq!(live[0].ring.remaining, 57);
+        assert_eq!(errored[0].ring.remaining, live[0].ring.remaining);
+        assert_eq!(errored[0].note, "last known 57%");
     }
 
     #[test]

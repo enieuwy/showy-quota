@@ -78,6 +78,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Terminal strip: an extra window the body does not draw (Cursor's weekly Grok
   Bot in `mono3` or `dual`) no longer dims pools that share one billing cycle
   or adds a second pacing marker. `mono4` still counts its fourth lane.
+- SketchyBar ring: an errored provider whose windows are equally long (Cursor)
+  keeps the arc the live ring drew. Before, it showed the least-used window,
+  so the popup could say `last known 100%` over a used pool.
 
 ## [0.10.0] — 2026-12-11
 
