@@ -13,7 +13,7 @@
     "exec": "/home/REPLACE_ME/.local/bin/showy-quota-waybar",
     // The driver serves the shared cache and refreshes behind the bar, so this
     // interval only decides how often the panel repaints. Keep it at or below
-    // SHOWY_QUOTA_REFRESH_SECONDS (default 120) and let the cache do the rest.
+    // the refresh cadence (60 seconds by default) and let the cache do the rest.
     "interval": 30,
     // {} is the script's "text"; drop {percentage} unless you want the number
     // twice, since the default template already prints the worst window.

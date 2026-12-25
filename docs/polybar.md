@@ -70,9 +70,11 @@ not include `~/.local/bin`, so use an absolute path for `exec`.
 
 The module's `interval` only decides how often the panel repaints. The driver
 serves the shared cache immediately and refreshes behind the bar when the cache
-is older than `SHOWY_QUOTA_REFRESH_SECONDS` (default 120), so a 30-second
-interval renders from the cache four times per refresh, and only the refresh
-runs CodexBar.
+is due: older than `SHOWY_QUOTA_CODEXBAR_SERVE_REFRESH_SECONDS` (default 60,
+half of `SHOWY_QUOTA_REFRESH_SECONDS`), or than `SHOWY_QUOTA_REFRESH_SECONDS`
+(default 120) when `SHOWY_QUOTA_CODEXBAR_SERVE_URL` is empty. With the defaults
+a 30-second interval renders from the cache twice per refresh, and only the
+refresh contacts CodexBar.
 
 `showy-quota refresh` does not nudge Polybar: a `custom/script` module with an
 `interval` has no hook to trigger, and converting it to `custom/ipc` would give
