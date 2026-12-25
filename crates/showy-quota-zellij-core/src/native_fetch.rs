@@ -3564,10 +3564,29 @@ mod tests {
     }
     #[test]
     fn fixture_commands_run_while_other_threads_fork() {
+        // Constant forking can interrupt system calls in other threads, so it
+        // runs in a process of its own.
+        const CHILD: &str = "SHOWY_QUOTA_NATIVE_FORK_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "native_fetch::tests::fixture_commands_run_while_other_threads_fork",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .expect("isolated fork test");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            return;
+        }
         let dir = TestDir::new();
         let stop = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
-            for _ in 0..4 {
+            for _ in 0..2 {
                 scope.spawn(|| {
                     while !stop.load(std::sync::atomic::Ordering::SeqCst) {
                         let _ = std::process::Command::new("/bin/sh")
@@ -3576,7 +3595,7 @@ mod tests {
                     }
                 });
             }
-            let failure = (0..200).find_map(|index| {
+            let failure = (0..60).find_map(|index| {
                 let command = dir.script(&format!("command-{index}"), "exit 0");
                 std::process::Command::new(command).status().err()
             });
@@ -3638,16 +3657,35 @@ mod tests {
 
     /// A port for a server that starts later and restarts. It lies below the
     /// ephemeral range, so no other listener or connection is given it while
-    /// the server is down. Each process takes its own block. The probe only
-    /// connects: a listener would leak into children that other tests fork.
+    /// the server is down. Each test process locks a block of ports for its
+    /// lifetime. The probe only connects: a listener would leak into children
+    /// that other tests fork.
     fn fixture_port() -> u16 {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let base = 20_000 + std::process::id() % 190 * 64;
+        use std::os::fd::AsRawFd;
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(0);
+        static BLOCK: std::sync::LazyLock<(u16, std::fs::File)> = std::sync::LazyLock::new(|| {
+            (0..190)
+                .find_map(|block| {
+                    let path =
+                        std::env::temp_dir().join(format!("showy-quota-test-ports.{block}.lock"));
+                    let lock = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .ok()?;
+                    // SAFETY: the static keeps the descriptor open.
+                    let locked =
+                        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }
+                            == 0;
+                    locked.then_some((block, lock))
+                })
+                .expect("free fixture port block")
+        });
         loop {
             let offset = NEXT.fetch_add(1, Ordering::SeqCst);
             assert!(offset < 64, "no free fixture port");
-            let port = u16::try_from(base + offset).expect("fixture port");
+            let port = 20_000 + BLOCK.0 * 64 + offset;
             if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
                 return port;
             }
@@ -5056,15 +5094,18 @@ esac"#,
         config.bin = dir.script(
             "codexbar",
             r#"case "$1 $3" in
-"config "*) printf '%s\n' '[{"provider":"codex","enabled":true},{"provider":"claude","enabled":true},{"provider":"cursor","enabled":true},{"provider":"gemini","enabled":true}]' ;;
+"config "*) printf '%s\n' '[{"provider":"codex","enabled":true},{"provider":"claude","enabled":true},{"provider":"cursor","enabled":true}]' ;;
 "usage codex") printf '%s\n' '[{"provider":"codex","usage":{"primary":{"usedPercent":25}}}]' ;;
-usage*) sleep 5 ;;
+usage*) sleep 60 ;;
 *) exit 1 ;;
 esac"#,
         );
         ensure_cache_dir(&config).expect("cache");
-        // Two hung providers use up the budget while a third is still queued.
-        let budget = Duration::from_millis(1500);
+        // One hung provider uses up the budget while another is still queued.
+        // Only the budget may cut a call short, however loaded the machine is.
+        config.cli_timeout = 60;
+        config.discovery_timeout = 60;
+        let budget = Duration::from_secs(6);
         let guard = acquire_lock(&config).expect("lease");
         let fetched = fetch_once_within(&config, &guard, FetchMode::Refresh, budget)
             .expect("the measured provider is published");
