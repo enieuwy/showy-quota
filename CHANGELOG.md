@@ -87,6 +87,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Vertical view: two model-pool windows with the same length, reset and usage
   each keep their pool name (`7dᴳ` and `7dᶜ`). Before, both names went to the
   first line and the second read a bare `7d`.
+- Vertical view: a model pool's named extra window whose reset is up to a minute
+  off its slot's no longer draws as a second line. The strip and SketchyBar
+  already paired such windows.
 
 ## [0.10.0] — 2026-12-11
 

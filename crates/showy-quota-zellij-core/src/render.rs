@@ -6,8 +6,8 @@ use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::codexbar::{
-    extras_are_model_pools, is_errored, is_renderable, mirrored_slots, NamedWindow, ProviderRecord,
-    Usage, UsageWindow,
+    extras_are_model_pools, is_errored, is_renderable, mirror_extras, mirrored_slots, NamedWindow,
+    ProviderRecord, Usage, UsageWindow,
 };
 use crate::config::RenderConfig;
 use crate::palette::{hex_to_rgb, normalized_hex, Severity};
@@ -843,13 +843,15 @@ fn vertical_windows<'a>(
     // it does carry the name CodexBar gave that measurement (Antigravity's
     // `Gemini weekly` / `Claude/GPT weekly`), so the title is transferred to the
     // slot instead of discarded with the duplicate.
-    for named in extras {
-        if !has_known_extra_usage(named) {
-            continue;
-        }
-        let Some(window) = named.window.as_ref() else {
-            continue;
-        };
+    let present: Vec<&UsageWindow> = picked.iter().map(|slot| slot.window).collect();
+    let known: Vec<(&NamedWindow, &UsageWindow)> = extras
+        .iter()
+        .filter(|named| has_known_extra_usage(named))
+        .filter_map(|named| Some((named, named.window.as_ref()?)))
+        .collect();
+    let known_windows: Vec<&UsageWindow> = known.iter().map(|&(_, window)| window).collect();
+    let mirrors = mirror_extras(&record.provider, &present, &known_windows);
+    for (extra_index, &(named, window)) in known.iter().enumerate() {
         // Two slots can carry the same reading (both weekly pools unused), so
         // the next nameless match takes the title before a named one absorbs
         // the extra.
@@ -858,6 +860,13 @@ fn vertical_windows<'a>(
             .iter()
             .position(|kept| kept.title.is_none() && same(kept))
             .or_else(|| picked.iter().position(same))
+            .or_else(|| {
+                // A model pool's mirror whose reset is a moment off its slot's.
+                mirrors
+                    .iter()
+                    .position(|&mirror| mirror == Some(extra_index))
+                    .filter(|&slot| present[slot].used_pct_floor() == window.used_pct_floor())
+            })
         {
             let kept = &mut picked[index];
             if kept.title.is_none() {
@@ -4285,6 +4294,20 @@ mod tests {
         let same = (100, "2099-01-03T00:00:00Z");
         let lines = vertical_lines(
             weekly_pools([same, same], [same, same]).as_bytes(),
+            &RenderConfig::default(),
+            base_options(false),
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains(" 7dᴳ "), "{lines:?}");
+        assert!(lines[1].contains(" 7dᶜ "), "{lines:?}");
+    }
+
+    #[test]
+    fn vertical_pairs_a_pool_mirror_across_reset_jitter() {
+        let slots = [(40, "2099-01-03T00:00:00Z"), (70, "2099-01-05T00:00:00Z")];
+        let jittered = [(40, "2099-01-02T23:59:59Z"), (70, "2099-01-05T00:00:01Z")];
+        let lines = vertical_lines(
+            weekly_pools(slots, jittered).as_bytes(),
             &RenderConfig::default(),
             base_options(false),
         );

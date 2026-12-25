@@ -843,6 +843,16 @@ pub(crate) fn mirrored_slots(
     mirrored_slots_among(provider, slots, extras, &[])
 }
 
+/// The index of the extra that mirrors each slot, by the rules of
+/// [`mirrored_slots`].
+pub(crate) fn mirror_extras(
+    provider: &str,
+    slots: &[&UsageWindow],
+    extras: &[&UsageWindow],
+) -> Vec<Option<usize>> {
+    pair_slots(provider, slots, extras, &[]).1
+}
+
 /// [`mirrored_slots`] for a surface that also holds windows without live
 /// usage (`usageKnown:false` placeholders, last-known windows). Such an
 /// `exact_only` window pairs with the slot that has its own length and
@@ -854,17 +864,29 @@ pub(crate) fn mirrored_slots_among(
     extras: &[&UsageWindow],
     exact_only: &[&UsageWindow],
 ) -> Vec<bool> {
+    pair_slots(provider, slots, extras, exact_only).0
+}
+
+/// Per slot: whether any window mirrors it, and the live extra that does.
+fn pair_slots(
+    provider: &str,
+    slots: &[&UsageWindow],
+    extras: &[&UsageWindow],
+    exact_only: &[&UsageWindow],
+) -> (Vec<bool>, Vec<Option<usize>>) {
     let same_window = |slot: &UsageWindow, extra: &UsageWindow| {
         extra.window_minutes() == slot.window_minutes() && extra.reset_value() == slot.reset_value()
     };
     let mut mirrored = vec![false; slots.len()];
+    let mut pairs = vec![None; slots.len()];
     let mut used = vec![false; extras.len()];
-    for (slot, mirror) in slots.iter().zip(mirrored.iter_mut()) {
+    for ((slot, mirror), pair) in slots.iter().zip(mirrored.iter_mut()).zip(pairs.iter_mut()) {
         if let Some(index) =
             (0..extras.len()).find(|&index| !used[index] && same_window(slot, extras[index]))
         {
             used[index] = true;
             *mirror = true;
+            *pair = Some(index);
         }
     }
     let mut exact_only_used = vec![false; exact_only.len()];
@@ -893,10 +915,11 @@ pub(crate) fn mirrored_slots_among(
                 && near.iter().filter(|pair| pair.1 == extra_index).count() == 1
             {
                 mirrored[slot_index] = true;
+                pairs[slot_index] = Some(extra_index);
             }
         }
     }
-    mirrored
+    (mirrored, pairs)
 }
 
 /// Whether a provider's windows run for calendar months. CodexBar sends
