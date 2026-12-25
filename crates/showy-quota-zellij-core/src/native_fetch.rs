@@ -865,7 +865,23 @@ struct LockGuard {
     identity: (u64, u64),
     // This persistent file is never unlinked. The kernel releases its flock
     // on exit, and every native recovery/publication holds the same fence.
-    _fence: std::fs::File,
+    _fence: Fence,
+}
+
+/// The locked fence file. Closing it is not enough to unlock: a process
+/// forked by another thread shares this open file description until it execs.
+/// Fields drop after `LockGuard::drop`, so the lease directory goes first.
+struct Fence(std::fs::File);
+
+impl Drop for Fence {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: the descriptor is still open.
+            unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
 }
 
 impl Drop for LockGuard {
@@ -919,6 +935,7 @@ fn try_acquire_lock(config: &Config) -> Result<Option<LockGuard>, String> {
     }
     #[cfg(not(unix))]
     return Err("native leases require Unix flock".into());
+    let fence = Fence(fence);
 
     let dir = lock_dir(config);
     match std::fs::create_dir(&dir) {
@@ -4614,6 +4631,22 @@ esac"#);
         assert!(!config.serve_failure_stamp.exists());
         assert!(cache_generation(&config).stamp.is_none());
         assert!(cache_generation(&config).payload.is_some());
+    }
+
+    #[test]
+    fn dropped_lease_frees_the_fence_while_a_forked_child_shares_its_descriptor() {
+        let dir = TestDir::new();
+        let config = dir.config();
+        let guard = acquire_lock(&config).expect("holder lease");
+        // A process forked by another thread keeps this open file description
+        // until it execs. A duplicate descriptor holds it the same way.
+        let inherited = guard._fence.0.try_clone().expect("inherited fence");
+        drop(guard);
+        assert!(
+            try_acquire_lock(&config).expect("fence").is_some(),
+            "a released lease must not wait for an unrelated child to exec"
+        );
+        drop(inherited);
     }
 
     #[test]
