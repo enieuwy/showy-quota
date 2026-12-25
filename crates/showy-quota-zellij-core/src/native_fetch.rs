@@ -5370,7 +5370,9 @@ esac"#,
     fn contender_reacquires_once_when_holder_exits_without_publication() {
         for force_refresh in [false, true] {
             let dir = TestDir::new();
-            let config = dir.config();
+            let mut config = dir.config();
+            // The holder thread must run before this wait ends, also under load.
+            config.lock_wait_tenths = 20;
             let guard = acquire_lock(&config).expect("holder lease");
             if force_refresh {
                 std::fs::write(&config.usage_file, b"[]").expect("unchanged existing cache");
@@ -5384,7 +5386,7 @@ esac"#,
                 .expect("retry after wait")
                 .expect("reacquired lease");
             holder.join().expect("holder finished");
-            assert!(started.elapsed() >= Duration::from_millis(200));
+            assert!(started.elapsed() >= Duration::from_secs(2));
             assert!(lease_still_owned(&replacement));
         }
     }
