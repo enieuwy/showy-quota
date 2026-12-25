@@ -443,7 +443,8 @@ The glyph doctor prints samples and recommends a conservative fallback.
 It does not infer font coverage from the terminal name.
 
 For fixture previews, use `showy-quota preview --surface tmux --fixture FILE`.
-The surfaces are `zellij`, `tmux`, `sketchybar`, `plan`, `rows`, and `vertical`.
+The surfaces are `zellij`, `tmux`, `sketchybar`, `plan`, `rows`, `vertical`,
+`waybar`, and `polybar`.
 Use `--fixture -` for standard input. The renderer does not fetch provider data.
 These previews need the matching `showy-quota-render` binary.
 
