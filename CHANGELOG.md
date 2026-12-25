@@ -90,6 +90,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Vertical view: a model pool's named extra window whose reset is up to a minute
   off its slot's no longer draws as a second line. The strip and SketchyBar
   already paired such windows.
+- A reset given only as a clock time (`Resets 1:30 AM`) counts to the second
+  1:30 on the night clocks go back, once the first has passed. Before, it
+  jumped to the next day.
 
 ## [0.10.0] — 2026-12-11
 

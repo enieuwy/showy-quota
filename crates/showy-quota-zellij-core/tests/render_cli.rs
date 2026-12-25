@@ -413,6 +413,37 @@ fn cached_prompt_marks_the_selected_carried_forward_provider_stale() {
 }
 
 #[test]
+fn a_clock_only_reset_uses_the_repeated_hour_when_clocks_go_back() {
+    // US Eastern on 2026-11-01: 01:00-01:59 happens twice, first in EDT, then
+    // in EST. The host zone needs its own process, hence the binary.
+    let dir = TestDir::new("clock-change");
+    let input = dir.0.join("usage.json");
+    let minutes = |now: &str, description: &str| {
+        let payload = serde_json::json!([{"provider": "codex", "usage": {"primary":
+            {"usedPercent": 40, "windowMinutes": 300, "resetDescription": description}}}]);
+        std::fs::write(&input, payload.to_string()).unwrap();
+        let output = cli_output(
+            Command::new(renderer_bin(&repo_root()))
+                .env_clear()
+                .env("TZ", "EST5EDT,M3.2.0,M11.1.0")
+                .env("SHOWY_QUOTA_NOW_EPOCH", now)
+                .args(["--emit", "metrics", "--json"])
+                .arg(&input),
+        );
+        let metrics: serde_json::Value = serde_json::from_str(&output).expect("metrics json");
+        metrics[0]["windows"]["primary"]["minutesUntilReset"].clone()
+    };
+    let (edt_0145, est_0120) = ("1793511900", "1793514000");
+    // Still ahead in EDT: the first occurrence.
+    assert_eq!(minutes(edt_0145, "Resets 1:50 AM"), 5);
+    // Past in EDT: the same clock time comes again in EST.
+    assert_eq!(minutes(edt_0145, "Resets 1:30 AM"), 45);
+    // Second hour: ahead, then past for good and so tomorrow.
+    assert_eq!(minutes(est_0120, "Resets 1:30 AM"), 10);
+    assert_eq!(minutes(est_0120, "Resets 1:10 AM"), 24 * 60 - 10);
+}
+
+#[test]
 fn state_from_missing_cache_reports_unavailable() {
     let dir = TestDir::new("state-missing");
     let output = cli_output(

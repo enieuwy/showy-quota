@@ -172,10 +172,28 @@ pub(crate) fn parse_description_epoch(
     let mut epoch =
         assume_local(local, now_epoch, reset_description_offset_minutes)?.unix_timestamp();
     if epoch < now_epoch {
+        if reset_description_offset_minutes.is_none() {
+            if let Some(repeated) = repeated_local_epoch(local, epoch) {
+                if repeated >= now_epoch {
+                    return Some(repeated);
+                }
+            }
+        }
         local = local.checked_add(Duration::days(1))?;
         epoch = assume_local(local, now_epoch, reset_description_offset_minutes)?.unix_timestamp();
     }
     Some(epoch)
+}
+
+/// The second instant of a host-local time that happens twice because clocks go
+/// back, given its first instant. `None` when the time happens once.
+fn repeated_local_epoch(local: PrimitiveDateTime, first: i64) -> Option<i64> {
+    let first = OffsetDateTime::from_unix_timestamp(first).ok()?;
+    // Clocks go back by at most a few hours, so the offset a few hours later
+    // is the one after the change.
+    let later = local_offset_at(first.checked_add(Duration::hours(4))?);
+    let second = local.assume_offset(later);
+    (second > first && local_offset_at(second) == later).then(|| second.unix_timestamp())
 }
 
 fn parse_time_12h(desc: &str) -> Option<Time> {
