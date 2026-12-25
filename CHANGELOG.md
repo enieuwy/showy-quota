@@ -40,6 +40,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   binding with several commands was cut to its first one while the rest ran at
   once, `$` in quotes gained a backslash, and `off` failed when the key was the
   documented `/`, whose tmux default holds a `{ }` block.
+- A symlinked `config.env` loads on Linux. The ownership and permission check
+  read the link instead of its target, so Linux refused every symlink ("mode
+  777"). Where a link carries its own safe mode (macOS), the same mistake
+  accepted a target that other users could write; such a target is now refused.
 
 ## [0.10.0] — 2026-12-11
 

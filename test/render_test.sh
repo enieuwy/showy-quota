@@ -882,6 +882,21 @@ assert_equals "clean missing codexbar path is preserved" "/tmp/showy-quota/no-su
 out=$(run_common_eval 'showy_quota_valid_bin "/usr/local/bin/codexbar"; printf "|"; showy_quota_valid_bin "a b" || printf "rej"' SHOWY_QUOTA_NO_CONFIG=1)
 assert_equals "valid_bin accepts path and rejects whitespace" "/usr/local/bin/codexbar|rej" "${out}"
 
+# A symlinked config.env loads when its target is safe; the link's own mode
+# (always 777 on Linux) says nothing about who can write the file.
+config_link_xdg=$(mktemp -d "${TMP}/xdg-config-link.XXXXXX")
+mkdir -p "${config_link_xdg}/showy-quota"
+printf 'SHOWY_QUOTA_REFRESH_SECONDS=77\n' > "${config_link_xdg}/dotfile.env"
+chmod 600 "${config_link_xdg}/dotfile.env"
+ln -s ../dotfile.env "${config_link_xdg}/showy-quota/config.env"
+# shellcheck disable=SC2016
+out=$(run_common_eval 'printf "%s" "${SHOWY_QUOTA_REFRESH_SECONDS}"' XDG_CONFIG_HOME="${config_link_xdg}" SHOWY_QUOTA_NO_CONFIG= 2>&1)
+assert_equals "a symlinked config with a private target loads" "77" "${out}"
+chmod 666 "${config_link_xdg}/dotfile.env"
+# shellcheck disable=SC2016
+out=$(run_common_eval 'printf "%s" "${SHOWY_QUOTA_REFRESH_SECONDS}"' XDG_CONFIG_HOME="${config_link_xdg}" SHOWY_QUOTA_NO_CONFIG= 2>&1)
+assert_contains "a symlinked config with a world-writable target is refused" "mode 666" "${out}"
+
 # Status glyphs carrying control characters fall back to defaults; clean ones stay.
 # shellcheck disable=SC2016
 out=$(run_common_eval 'printf "%s" "${SHOWY_QUOTA_STALE_GLYPH}"' SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_STALE_GLYPH=$'\x1bboom')

@@ -194,10 +194,10 @@ showy_quota_bool() {
 showy_quota_safe_source_file() {
     local path="$1" owner mode
     [[ -f "${path}" && -r "${path}" ]] || return 1
-    if owner=$(stat -f %u "${path}" 2>/dev/null); then
-        mode=$(stat -f %Lp "${path}" 2>/dev/null)
-    elif owner=$(stat -c %u "${path}" 2>/dev/null); then
-        mode=$(stat -c %a "${path}" 2>/dev/null)
+    if owner=$(stat -L -f %u "${path}" 2>/dev/null); then
+        mode=$(stat -L -f %Lp "${path}" 2>/dev/null)
+    elif owner=$(stat -L -c %u "${path}" 2>/dev/null); then
+        mode=$(stat -L -c %a "${path}" 2>/dev/null)
     else
         # No usable stat(1): fall back to the regular-file/readable check only.
         return 0
