@@ -857,6 +857,13 @@ diagnose() {
         printf 'config:       %s (none — defaults in effect)\n' "${config_shown}"
     fi
     printf 'theme:        %s\n' "$(diagnose_redact_value "$(current_theme_value 2>/dev/null || printf '(none)')")"
+    # The config checker loads config.env and every shared default into this
+    # process, so take the "set values only" env listing first.
+    local var env_knobs=""
+    while IFS= read -r var; do
+        [[ -n "${!var:-}" ]] || continue
+        env_knobs+="  ${var}=$(diagnose_redact_value "${!var}")"$'\n'
+    done < <(diagnose_env_vars)
     printf '\n# Config issues\n'
     config_issues_text
 
@@ -889,13 +896,7 @@ diagnose() {
         printf '  []\n'
     fi
 
-    printf '\n# Env knobs (set values only)\n'
-    local var
-    while IFS= read -r var; do
-        if [[ -n "${!var:-}" ]]; then
-            printf '  %s=%s\n' "${var}" "$(diagnose_redact_value "${!var}")"
-        fi
-    done < <(diagnose_env_vars)
+    printf '\n# Env knobs (set values only)\n%s' "${env_knobs}"
 
     printf '\n# CodexBar probe\n'
     local cb="${SHOWY_QUOTA_CODEXBAR_BIN:-codexbar}"
