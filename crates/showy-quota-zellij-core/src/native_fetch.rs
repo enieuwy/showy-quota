@@ -3219,6 +3219,25 @@ mod tests {
         assert!(parse_local_epoch("%a %b %e %T %Y", "Mon Feb 30 00:00:00 2024").is_err());
     }
 
+    /// Write an executable from a child process. A descriptor open for writing
+    /// in this process would leak into children that other tests fork, and
+    /// running the file then fails with "Text file busy" until they exec.
+    fn write_executable(path: &Path, contents: &str) {
+        let mut writer = std::process::Command::new("/bin/sh")
+            .args(["-c", r#"/bin/cat > "$1" && /bin/chmod 700 "$1""#, "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("executable writer");
+        writer
+            .stdin
+            .take()
+            .expect("writer input")
+            .write_all(contents.as_bytes())
+            .expect("executable contents");
+        assert!(writer.wait().expect("executable writer").success());
+    }
+
     struct TestDir(PathBuf);
 
     impl TestDir {
@@ -3269,9 +3288,7 @@ mod tests {
 
         fn script(&self, name: &str, body: &str) -> String {
             let path = self.0.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("test command");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
-                .expect("test command permissions");
+            write_executable(&path, &format!("#!/bin/sh\n{body}\n"));
             path.to_str().expect("test path").to_string()
         }
     }
@@ -3546,6 +3563,29 @@ mod tests {
         }
     }
     #[test]
+    fn fixture_commands_run_while_other_threads_fork() {
+        let dir = TestDir::new();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                        let _ = std::process::Command::new("/bin/sh")
+                            .args(["-c", ":"])
+                            .status();
+                    }
+                });
+            }
+            let failure = (0..200).find_map(|index| {
+                let command = dir.script(&format!("command-{index}"), "exit 0");
+                std::process::Command::new(command).status().err()
+            });
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(failure.is_none(), "fixture command: {failure:?}");
+        });
+    }
+
+    #[test]
     fn endpoint_fixture_waits_for_complete_request_headers() {
         let endpoint = TestEndpoint::new(200);
         let address = endpoint
@@ -3613,9 +3653,9 @@ mod tests {
             );
             assert!(python.is_absolute() && python.is_file());
             let binary = PathBuf::from(&config.bin);
-            std::fs::write(
+            write_executable(
                 &binary,
-                format!(
+                &format!(
                     r#"#!/bin/bash
 set -eu
 printf '%s\n' "$*" >> "$0.called"
@@ -3635,10 +3675,7 @@ esac
 "#,
                     python.display()
                 ),
-            )
-            .expect("fake executable");
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
-                .expect("fake executable permissions");
+            );
             std::fs::write(dir.0.join("codexbar.version"), "1.2.3\n").expect("fake version");
             std::fs::write(
                 dir.0.join("serve"),
