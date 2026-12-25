@@ -81,6 +81,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - SketchyBar ring: an errored provider whose windows are equally long (Cursor)
   keeps the arc the live ring drew. Before, it showed the least-used window,
   so the popup could say `last known 100%` over a used pool.
+- SketchyBar ring popup: beside a selected extra window alone, the note explains
+  the countdown as the ring's, and an empty ring as an empty pool. The label
+  never counted the extra's bar.
 
 ## [0.10.0] — 2026-12-11
 

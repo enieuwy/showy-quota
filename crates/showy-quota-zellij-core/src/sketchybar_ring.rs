@@ -552,7 +552,9 @@ fn family_unit(
         ring_empty,
         refill.is_some(),
         bars.iter().any(|bar| bar.blocked),
-        !bars.is_empty(),
+        // The label counts positional windows only, so a selected extra's bar
+        // never makes it "the bar" of the note.
+        !all_bars.is_empty(),
     );
     let name_width = std::iter::once(ring.title.len())
         .chain(bars.iter().map(|bar| bar.title.len()))
@@ -1534,6 +1536,31 @@ mod tests {
         assert_eq!(
             bars,
             vec![("Fable only".to_owned(), 60, false, true, false)]
+        );
+    }
+
+    #[test]
+    fn the_note_explains_the_ring_countdown_beside_a_selected_extra() {
+        // The label counts the Weekly ring: the only bar is Fable, a separate
+        // limit the label never counts.
+        let note = |weekly_used| {
+            let units = ring_units(
+                claude_with_fable(None, weekly_used, 40.0, 0).as_bytes(),
+                &fable_selected(),
+                NOW,
+                options(),
+            )
+            .expect("units");
+            assert_eq!(units[0].shortest_title, "Weekly");
+            assert_eq!(units[0].bars.len(), 1);
+            (units[0].label.clone(), units[0].note.clone())
+        };
+        let (label, live) = note(5.0);
+        assert_eq!(live, format!("{label} = time until the ring resets"));
+        let (label, empty) = note(100.0);
+        assert_eq!(
+            empty,
+            format!("empty ring = pool empty · {label} = until it refills · dim bar = blocked")
         );
     }
 
