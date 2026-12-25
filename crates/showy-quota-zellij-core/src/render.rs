@@ -217,7 +217,8 @@ pub fn render_plan(records: &[ProviderRecord], config: &RenderConfig) -> Vec<Pro
                 pooled,
                 assembled.len(),
             );
-            let shared = shared_cycle(&[slots[0], slots[1], slots[2], assembled.get(3).copied()]);
+            let quaternary = fourth_lane(&effective, &assembled);
+            let shared = shared_cycle(&[slots[0], slots[1], slots[2], quaternary]);
             let mut reason = (requested != effective).then(|| "insufficient-windows".to_owned());
             let family_data = family_windows(&record.provider, &slots, &usage.extra_rate_windows);
             if effective == "dual2" && family_data.len() < 2 {
@@ -1597,7 +1598,14 @@ fn render_provider(
     // full brightness and draw a single pacing marker instead of dimming every
     // row and repeating the identical marker.
     let assembled_windows = distinct_render_windows(&slots, &usage.extra_rate_windows, 4);
-    let quaternary = assembled_windows.get(3).copied();
+    let bar_mode = terminal_mode_for_provider(
+        config,
+        &record.provider,
+        tertiary.is_some(),
+        pooled_auto(&record.provider, &slots, &usage.extra_rate_windows),
+        assembled_windows.len(),
+    );
+    let quaternary = fourth_lane(&bar_mode, &assembled_windows);
     let shared = shared_cycle(&[primary, secondary, tertiary, quaternary]);
 
     let p_used = primary.map_or(-1, UsageWindow::used_pct_floor);
@@ -1646,13 +1654,6 @@ fn render_provider(
     let surface_color = &config.palette_surface;
     let p_long = !shared && is_long_window(primary, config.dim_window_minutes);
     let s_long = !shared && is_long_window(secondary, config.dim_window_minutes);
-    let bar_mode = terminal_mode_for_provider(
-        config,
-        &record.provider,
-        tertiary.is_some(),
-        pooled_auto(&record.provider, &slots, &usage.extra_rate_windows),
-        assembled_windows.len(),
-    );
     // Only mono4 still assembles per-pool family lanes here; dual2 pooled
     // providers are pre-expanded into standalone dual records upstream.
     let families = if bar_mode == "mono4" {
@@ -1891,6 +1892,15 @@ fn is_long_window(window: Option<&UsageWindow>, dim_window_minutes: i64) -> bool
     window
         .and_then(UsageWindow::window_minutes)
         .is_some_and(|minutes| minutes >= dim_window_minutes)
+}
+
+/// The fourth assembled window when the body draws it. Only `mono4` has a
+/// fourth lane; elsewhere an extra window is not on the strip, so it must not
+/// change how the drawn pools look.
+fn fourth_lane<'a>(mode: &str, assembled: &[&'a UsageWindow]) -> Option<&'a UsageWindow> {
+    (mode == "mono4")
+        .then(|| assembled.get(3).copied())
+        .flatten()
 }
 
 /// True when at least two present render slots share one billing cycle:
@@ -3829,6 +3839,40 @@ mod tests {
         .expect("rendered mono4 fixture");
 
         assert!(output.contains("38;2;1;2;3"), "{output}");
+    }
+
+    #[test]
+    fn an_undrawn_extra_window_does_not_dim_shared_cycle_pools() {
+        // Cursor also sends its weekly Grok Bot window. Only mono4 draws a
+        // fourth lane; in every other body the extra is not on the strip, so
+        // the strip must not change with it.
+        let cursor = r#"[{"provider":"cursor","usage":{
+            "primary":{"usedPercent":12,"windowMinutes":43200,"resetsAt":"2099-01-15T00:00:00Z"},
+            "secondary":{"usedPercent":25,"windowMinutes":43200,"resetsAt":"2099-01-15T00:00:00Z"},
+            "tertiary":{"usedPercent":0,"windowMinutes":43200,"resetsAt":"2099-01-15T00:00:00Z"},
+            "extraRateWindows":[EXTRA]}}]"#;
+        let grok = r#"{"id":"cursor-grok-bot","title":"Grok Bot","window":
+            {"usedPercent":10,"windowMinutes":10080,"resetsAt":"2099-01-04T00:00:00Z"}}"#;
+        for mode in ["auto", "dual", "mono3"] {
+            let config = RenderConfig {
+                terminal_bar_mode: mode.into(),
+                ..RenderConfig::default()
+            };
+            let render = |extra: &str| {
+                let payload = cursor.replace("EXTRA", extra);
+                let shared = serde_json::from_str::<serde_json::Value>(
+                    &emit_plan(payload.as_bytes(), &config).expect("plan"),
+                )
+                .expect("plan json")[0]["sharedCycle"]
+                    .clone();
+                let strip =
+                    render_zellij(payload.as_bytes(), &config, base_options(true)).expect("strip");
+                (shared, strip)
+            };
+            let alone = render("");
+            assert_eq!(alone.0, true, "{mode}");
+            assert_eq!(render(grok), alone, "{mode}");
+        }
     }
 
     #[test]

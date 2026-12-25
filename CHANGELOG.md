@@ -75,6 +75,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The tmux popup key accepts every spelling tmux does. With `PageUp`, `f12`, or
   `^o`, which tmux lists as `PPage`, `F12`, and `C-o`, a sync overwrote the
   existing binding without saving it, and `off` deleted the key.
+- Terminal strip: an extra window the body does not draw (Cursor's weekly Grok
+  Bot in `mono3` or `dual`) no longer dims pools that share one billing cycle
+  or adds a second pacing marker. `mono4` still counts its fourth lane.
 
 ## [0.10.0] — 2026-12-11
 
