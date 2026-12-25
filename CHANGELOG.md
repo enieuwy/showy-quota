@@ -55,6 +55,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   listed every default.
 - `showy-quota --diagnose` prints `theme: (none)` when no theme is selected
   instead of an empty value.
+- `showy-quota --diagnose --json` probes the `SHOWY_QUOTA_CODEXBAR_BIN` set in
+  `config.env`, as the text report does, instead of `codexbar` on `PATH`.
 
 ## [0.10.0] — 2026-12-11
 

@@ -8062,6 +8062,17 @@ if (( check_rc == 1 )) && printf '%s' "${check_out}" | jq -e '
 else
     fail "config checker records clamped values and redacts path-shaped raw values" "rc=${check_rc}; ${check_out}"
 fi
+# The probe names the CodexBar build the fetcher runs, config.env included.
+check_codexbar="${TMP}/config-codexbar"
+printf '#!/bin/sh\necho "CodexBar 9.9"\n' > "${check_codexbar}"
+chmod +x "${check_codexbar}"
+printf 'SHOWY_QUOTA_CODEXBAR_BIN=%s\n' "${check_codexbar}" > "${check_xdg}/showy-quota/config.env"
+check_diag=$(env XDG_CONFIG_HOME="${check_xdg}" SHOWY_QUOTA_NO_CONFIG= \
+    SHOWY_QUOTA_CACHE_DIR="${check_cache}" SHOWY_QUOTA_CODEXBAR_SERVE_URL= \
+    "${REPO_ROOT}/bin/showy-quota" --diagnose --json)
+assert_equals "diagnose JSON probes the CodexBar binary set in config.env" \
+    "${check_codexbar} CodexBar 9.9 null" \
+    "$(printf '%s' "${check_diag}" | jq -r '"\(.codexbarProbe.path) \(.codexbarProbe.version) \(.env.SHOWY_QUOTA_CODEXBAR_BIN)"')"
 printf '%s\n' 'SHOWY_QUOTA_THEME=missing' > "${check_xdg}/showy-quota/config.env"
 check_rc=0
 check_out=$(env XDG_CONFIG_HOME="${check_xdg}" SHOWY_QUOTA_NO_CONFIG= \
