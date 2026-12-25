@@ -61,6 +61,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `SHOWY_QUOTA_CORRUPT_CACHE_RETENTION` work from `config.env`, but
   `--check-config` called them "unknown_key (ignored)" and exited 1, and
   `config set` refused them. They are now in the configuration reference.
+- `SHOWY_QUOTA_PROMPT_FETCH=1` follows the refresh window, as documented and as
+  `guard`, `next-reset`, and `pick` do. It had forced a CodexBar collection at
+  every prompt.
 
 ## [0.10.0] — 2026-12-11
 

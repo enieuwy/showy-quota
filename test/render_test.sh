@@ -7007,6 +7007,32 @@ else
     ok "prompt does not refresh the cache (no codexbar collection)"
 fi
 
+# SHOWY_QUOTA_PROMPT_FETCH=1 follows the refresh window like every other
+# automation command, so a prompt never collects while the cache is fresh.
+run_prompt_fetch() {
+    env SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_MANAGE_SERVE=0 \
+        SHOWY_QUOTA_CACHE_DIR="${prompt_marker_cache}" \
+        SHOWY_QUOTA_CODEXBAR_BIN="${prompt_stub}" \
+        SHOWY_QUOTA_CODEXBAR_SERVE_URL='' \
+        SHOWY_QUOTA_PROMPT_FETCH=1 \
+        "${REPO_ROOT}/bin/showy-quota" prompt
+}
+touch "${prompt_marker_cache}/usage.json"
+rm -f "${prompt_marker}"
+assert_contains "prompt fetch renders a fresh cache" "CX" "$(run_prompt_fetch)"
+if [[ -e "${prompt_marker}" ]]; then
+    fail "prompt fetch leaves CodexBar alone inside the refresh window" "marker present"
+else
+    ok "prompt fetch leaves CodexBar alone inside the refresh window"
+fi
+touch -t 202001010000 "${prompt_marker_cache}/usage.json"
+run_prompt_fetch >/dev/null
+if [[ -e "${prompt_marker}" ]]; then
+    ok "prompt fetch collects once the refresh window has passed"
+else
+    fail "prompt fetch collects once the refresh window has passed" "marker absent"
+fi
+
 # ── state --no-fetch (cache-only) ───────────────────────────────────────
 # --no-fetch reports the cache as-is (fetch --cache-only), never collecting from
 # codexbar. Seed an aged cache, prove the state surface reflects it, and prove

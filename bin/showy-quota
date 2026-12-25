@@ -1625,7 +1625,7 @@ cmd_prompt() {
                     'Prints "<SIGIL> <used>% <countdown>" for the worst-remaining provider window.' \
                     '--format SPEC expands {provider}, {sigil}, {used}, {remaining}, {countdown}, {class}, {window}, and {stale}.' \
                     'Use {{ and }} for literal braces. Invalid fields exit 2.' \
-                    'Reads the cache as-is; set SHOWY_QUOTA_PROMPT_FETCH=1 to refresh first.' \
+                    'Reads the cache as-is; set SHOWY_QUOTA_PROMPT_FETCH=1 to fetch first when it is due.' \
                     '--ansi adds severity color (suppressed by NO_COLOR). Always exits 0 (usage errors aside).'
                 return 0 ;;
             *) prompt_usage_error "unknown argument: $1" ;;
@@ -1642,7 +1642,7 @@ cmd_prompt() {
 
     if showy_quota_bool "${SHOWY_QUOTA_PROMPT_FETCH-}" 0; then
         local fetch; fetch="$(automation_fetch_bin)"
-        "${fetch}" --refresh >/dev/null 2>&1 || true
+        "${fetch}" >/dev/null 2>&1 || true
     fi
 
     local -a provider_args=()
