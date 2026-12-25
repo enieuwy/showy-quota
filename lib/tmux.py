@@ -52,8 +52,8 @@ def main():
         # differ between tmux versions. Ask tmux through a scratch key table.
         run("bind-key", "-T", KEY_TABLE, key, "display-message")
         try:
-            tokens = shlex.split(run("list-keys", "-T", KEY_TABLE))
-            return tokens[tokens.index("-T") + 2]
+            tokens = shlex.split(run("list-keys", "-T", KEY_TABLE, check=False))
+            return tokens[tokens.index("-T") + 2] if "-T" in tokens else key
         finally:
             run("unbind-key", "-a", "-T", KEY_TABLE)
 
