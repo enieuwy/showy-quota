@@ -3318,6 +3318,20 @@ assert_contains "rows redeclare still declares the desired set" "--add item show
 # words: a plugin path with spaces must stay one word.
 assert_contains "ring hover script quotes the plugin path" "script='${REPO_ROOT}/adapters/sketchybar/plugins/showy_quota_hover.sh' 'showy_quota.codex.ring'" "${ring_plugin_log}"
 
+# The update trigger runs through the same `sh -c`: from a checkout whose path
+# has a space, the declared script must still start the plugin.
+spaced_root="${TMP}/spaced checkout"
+mkdir -p "${spaced_root}"
+cp -R "${REPO_ROOT}/adapters" "${REPO_ROOT}/bin" "${REPO_ROOT}/lib" "${REPO_ROOT}/share" "${spaced_root}/"
+printf '#!/bin/sh\nprintf started\n' > "${spaced_root}/adapters/sketchybar/plugins/showy_quota.sh"
+spaced_cache=$(mk_cache)
+env PATH="${stub_dir}:${PATH}" SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_CACHE_DIR="${spaced_cache}" \
+    SHOWY_QUOTA_TEST_LOG="${TMP}/sb-spaced.log" SHOWY_QUOTA_TEST_STATE_DIR="${spaced_cache}/sb-state" \
+    "${spaced_root}/adapters/sketchybar/items/showy_quota.sh" >/dev/null
+spaced_script=$(sed -n 's/.*--set showy_quota\.trigger.* script=//p' "${TMP}/sb-spaced.log" | sed 's/ --$//')
+assert_equals "the update trigger starts the plugin from a path with a space" "started" \
+    "$(sh -c "${spaced_script}" 2>&1 || true)"
+
 # Popup modes (SHOWY_QUOTA_SKETCHYBAR_POPUP). click, the default: unit items
 # take only the click, so moving the pointer over the strip starts no
 # process, and one hidden item closes popups when the pointer leaves the bar.
