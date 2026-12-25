@@ -1842,13 +1842,15 @@ cmd_refresh() {
     # The advanced zjstatus feeder has a pipe; the standalone WASM plugin has
     # one only when its KDL sets control_pipe_name, and this path does not use
     # it. Only address a named live session, never create one while refreshing.
+    # The strip is the feeder's: config.env exported, color forced.
     if [[ -n "${ZELLIJ_SESSION_NAME:-}" ]] && showy_quota_have "${SHOWY_QUOTA_ZELLIJ_BIN}"; then
         local render_bin payload session found=0
         while IFS= read -r session; do
             [[ "${session}" == "${ZELLIJ_SESSION_NAME}" ]] && found=1
         done < <("${SHOWY_QUOTA_ZELLIJ_BIN}" list-sessions --short --no-formatting 2>/dev/null)
         if (( found )) && render_bin="$(showy_quota_resolve_render_bin "${SCRIPT_DIR}" "${SCRIPT_DIR}/..")" \
-            && payload="$("${render_bin}" --from-cache 2>/dev/null)" && [[ -n "${payload}" ]]; then
+            && payload="$(showy_quota_export_config; SHOWY_QUOTA_FORCE_COLOR=1 "${render_bin}" --from-cache 2>/dev/null)" \
+            && [[ -n "${payload}" ]]; then
             "${SHOWY_QUOTA_ZELLIJ_BIN}" --session "${ZELLIJ_SESSION_NAME}" pipe \
                 --name "${SHOWY_QUOTA_ZELLIJ_PIPE_NAME}" -- \
                 "zjstatus::pipe::${SHOWY_QUOTA_ZELLIJ_WIDGET}::${payload}" >/dev/null 2>&1 || true

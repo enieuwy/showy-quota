@@ -64,6 +64,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `SHOWY_QUOTA_PROMPT_FETCH=1` follows the refresh window, as documented and as
   `guard`, `next-reset`, and `pick` do. It had forced a CodexBar collection at
   every prompt.
+- `showy-quota refresh` pushes the same strip to zjstatus as the feeder. The
+  push ignored `config.env` (providers, theme, palette) and lost its color when
+  the calling shell set `NO_COLOR` or `TERM=dumb`.
 
 ## [0.10.0] — 2026-12-11
 

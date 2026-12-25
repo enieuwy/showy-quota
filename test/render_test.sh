@@ -8029,6 +8029,34 @@ env PATH="${refresh_path}:/usr/bin:/bin" SHOWY_QUOTA_NO_CONFIG=1 \
     "${REPO_ROOT}/bin/showy-quota" refresh >/dev/null
 assert_not_contains "refresh does not nudge tmux without a server" "refresh-client" "$(< "${refresh_tmux_log}")"
 
+# The zjstatus push must match what the feeder's next tick paints: config.env
+# applied, and colored even when the calling shell opts out of color.
+refresh_xdg="${TMP}/refresh-xdg"
+refresh_zellij_cache=$(mk_cache)
+mkdir -p "${refresh_xdg}/showy-quota"
+seed_usage_cache "${refresh_zellij_cache}" codexbar-mixed.json serve
+printf '%s\n' 'SHOWY_QUOTA_PROVIDERS=claude' 'SHOWY_QUOTA_PALETTE_PRIMARY_GOOD=010203' \
+    > "${refresh_xdg}/showy-quota/config.env"
+cat > "${refresh_path}/zellij" <<'EOF'
+#!/bin/sh
+case "$1" in
+    list-sessions) printf 'main\n' ;;
+    --session) for payload in "$@"; do :; done; printf '%s' "${payload}" > "${REFRESH_ZELLIJ_LOG}" ;;
+esac
+EOF
+chmod +x "${refresh_path}/zellij"
+refresh_zellij_env=(PATH="${refresh_path}:/usr/bin:/bin" SHOWY_QUOTA_NO_CONFIG=
+    XDG_CONFIG_HOME="${refresh_xdg}" SHOWY_QUOTA_CACHE_DIR="${refresh_zellij_cache}"
+    SHOWY_QUOTA_FETCH_BIN="${refresh_fetch}" SHOWY_QUOTA_CODEXBAR_SERVE_URL=''
+    SHOWY_QUOTA_REFRESH_SECONDS=9999999999 SHOWY_QUOTA_NOW_EPOCH=4070908800
+    REFRESH_TMUX_LOG=/dev/null REFRESH_TMUX_SERVER=0 REFRESH_ZELLIJ_LOG="${TMP}/refresh-zellij.log")
+refresh_strip=$(env "${refresh_zellij_env[@]}" SHOWY_QUOTA_FORCE_COLOR=1 "${REPO_ROOT}/bin/showy-quota-zellij-bar")
+assert_contains "the feeder strip applies the config.env palette" "38;2;1;2;3m" "${refresh_strip}"
+env "${refresh_zellij_env[@]}" ZELLIJ_SESSION_NAME=main NO_COLOR=1 \
+    "${REPO_ROOT}/bin/showy-quota" refresh >/dev/null
+assert_equals "refresh pushes the strip the zjstatus feeder paints" \
+    "zjstatus::pipe::pipe_showy_quota::${refresh_strip}" "$(< "${TMP}/refresh-zellij.log")"
+
 # ── configuration issue checker ────────────────────────────────────────
 printf '\nconfiguration issue checker\n'
 check_xdg="${TMP}/config-issues"
