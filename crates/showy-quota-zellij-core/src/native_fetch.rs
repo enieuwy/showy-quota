@@ -1827,10 +1827,12 @@ fn backoff_remaining(stamp: &Path, backoff: u64) -> u64 {
         return 0;
     }
     match read_epoch_file(stamp) {
-        Some(failed_at) => {
-            let age = (now_epoch() - failed_at).max(0) as u64;
-            backoff.saturating_sub(age)
-        }
+        // A stamp from the future predates a backward clock step. Its age is
+        // unknown, so it must not hold the backoff until the clock catches up.
+        Some(failed_at) => now_epoch()
+            .checked_sub(failed_at)
+            .and_then(|age| u64::try_from(age).ok())
+            .map_or(0, |age| backoff.saturating_sub(age)),
         None => 0,
     }
 }
@@ -3181,6 +3183,19 @@ mod tests {
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn future_failure_stamp_does_not_extend_backoff() {
+        let dir = TestDir::new();
+        let stamp = dir.0.join("failed-at");
+        write_epoch_file(&stamp, now_epoch());
+        assert!(backoff_remaining(&stamp, 60) > 0);
+        // Written before the clock was stepped back.
+        for failed_at in [now_epoch() + 86_400, i64::MAX, i64::MIN] {
+            write_epoch_file(&stamp, failed_at);
+            assert_eq!(backoff_remaining(&stamp, 60), 0, "stamp {failed_at}");
         }
     }
 

@@ -11,6 +11,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   serve failure, so the fetcher falls back to the CLI after
   `SHOWY_QUOTA_CODEXBAR_SERVE_FAILURES_BEFORE_CLI` of them. Before, it was
   never counted, and the cache stayed stale even when the CLI worked.
+- A failure stamp dated in the future, left by a clock that was later set
+  back, no longer suppresses a provider, the CLI, or serve until the clock
+  catches up.
 
 ## [0.10.0] — 2026-12-11
 
