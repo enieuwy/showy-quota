@@ -2549,12 +2549,14 @@ fn start_managed_serve(
 fn write_pid_record(config: &Config, pid: u32) -> Result<(), String> {
     let start = pid_start_epoch(pid).ok_or("cannot establish serve start identity")?;
     let base = expected_basename(config);
-    let tmp = config
-        .pid_file
-        .with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, format!("{pid}:{start}:{base}\n"))
+    let tmp = StagedFile(
+        config
+            .pid_file
+            .with_extension(format!("tmp.{}", std::process::id())),
+    );
+    std::fs::write(&tmp.0, format!("{pid}:{start}:{base}\n"))
         .map_err(|error| format!("pidfile: {error}"))?;
-    std::fs::rename(&tmp, &config.pid_file).map_err(|error| format!("pidfile: {error}"))?;
+    std::fs::rename(&tmp.0, &config.pid_file).map_err(|error| format!("pidfile: {error}"))?;
     Ok(())
 }
 
@@ -2793,12 +2795,22 @@ fn publish_payload(config: &Config, guard: &LockGuard, fetched: FetchResult) -> 
     Ok(())
 }
 
+/// A temporary file named after this process. Dropping it removes whatever a
+/// failed write or rename left behind; after a rename there is nothing left.
+struct StagedFile(PathBuf);
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path.parent().ok_or_else(|| "cache path".to_string())?;
     std::fs::create_dir_all(parent).map_err(|error| format!("cache dir: {error}"))?;
-    let tmp = parent.join(format!(".usage.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, bytes).map_err(|error| format!("stage cache: {error}"))?;
-    std::fs::rename(&tmp, path).map_err(|error| format!("publish cache: {error}"))?;
+    let tmp = StagedFile(parent.join(format!(".usage.{}.tmp", std::process::id())));
+    std::fs::write(&tmp.0, bytes).map_err(|error| format!("stage cache: {error}"))?;
+    std::fs::rename(&tmp.0, path).map_err(|error| format!("publish cache: {error}"))?;
     Ok(())
 }
 
@@ -2883,14 +2895,13 @@ fn record(name: &str, dir: &Path, sanitize: bool, config: &Config) -> Result<i32
     let pretty =
         serde_json::to_string_pretty(&value).map_err(|error| format!("encode: {error}"))?;
     let target = dir.join(format!("{name}.json"));
-    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, format!("{pretty}\n"))
+    let tmp = StagedFile(dir.join(format!(".{name}.{}.tmp", std::process::id())));
+    std::fs::write(&tmp.0, format!("{pretty}\n"))
         .map_err(|error| format!("write fixture: {error}"))?;
     if !lease_still_owned(&guard) {
-        let _ = std::fs::remove_file(&tmp);
         return Err("capture lease lost; skipping fixture publication".into());
     }
-    std::fs::rename(&tmp, &target).map_err(|error| format!("publish fixture: {error}"))?;
+    std::fs::rename(&tmp.0, &target).map_err(|error| format!("publish fixture: {error}"))?;
     println!("{}", target.display());
     Ok(0)
 }
@@ -4597,6 +4608,49 @@ esac"#);
             config.usage_lock.exists(),
             "the persistent fence must never be unlinked"
         );
+    }
+
+    #[test]
+    fn failed_publication_leaves_no_staged_file() {
+        fn staged(dir: &Path) -> Vec<String> {
+            std::fs::read_dir(dir)
+                .expect("directory")
+                .map(|entry| {
+                    entry
+                        .expect("entry")
+                        .file_name()
+                        .into_string()
+                        .expect("name")
+                })
+                .filter(|name| name.contains("tmp"))
+                .collect()
+        }
+        let dir = TestDir::new();
+        let mut config = dir.config();
+        config.bin = dir.script(
+            "codexbar",
+            r#"case "$1" in
+config) printf '%s\n' '[{"provider":"codex","enabled":true}]' ;;
+usage) printf '%s\n' '[{"provider":"codex","usage":{"primary":{"usedPercent":25}}}]' ;;
+*) exit 1 ;;
+esac"#,
+        );
+        let fixtures = dir.0.join("fixtures");
+        // A directory at the target makes the final rename fail.
+        for blocked in [
+            &config.usage_file,
+            &config.pid_file,
+            &fixtures.join("live.json"),
+        ] {
+            std::fs::create_dir_all(blocked).expect("blocked target");
+        }
+        assert!(atomic_write(&config.usage_file, b"[]").is_err());
+        assert_eq!(staged(&config.cache_dir), Vec::<String>::new());
+        assert!(write_pid_record(&config, std::process::id()).is_err());
+        assert_eq!(staged(&config.cache_dir), Vec::<String>::new());
+        let error = record("live", &fixtures, false, &config).expect_err("blocked fixture");
+        assert!(error.starts_with("publish fixture"), "{error}");
+        assert_eq!(staged(&fixtures), Vec::<String>::new());
     }
 
     #[test]
