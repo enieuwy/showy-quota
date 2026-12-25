@@ -125,10 +125,7 @@ provider is briefly slow.
 Before CLI fallback, `showy-quota-fetch` probes `/health` and, with
 `SHOWY_QUOTA_MANAGE_SERVE=1` (default), starts `codexbar serve` in the
 background with a pidfile. It uses the port from
-`SHOWY_QUOTA_CODEXBAR_SERVE_URL` (default `8080`). The
-`SHOWY_QUOTA_CODEXBAR_SERVE_PORT` setting remains a compatibility override.
-When both are set and disagree, the fetcher logs a warning and prefers the URL
-port. Set `SHOWY_QUOTA_MANAGE_SERVE=0` to disable managed startup, or set
+`SHOWY_QUOTA_CODEXBAR_SERVE_URL` (default `8080`). Set `SHOWY_QUOTA_MANAGE_SERVE=0` to disable managed startup, or set
 `SHOWY_QUOTA_CODEXBAR_SERVE_URL=` to skip HTTP entirely. While an existing
 cache stays fresh under `SHOWY_QUOTA_REFRESH_SECONDS`, the fetcher may still
 refresh from `codexbar serve` every
