@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Consumer-level cold-path checks; no native build, provider login, or live session."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -114,6 +115,57 @@ class ManagementTests(unittest.TestCase):
         self.assertEqual(report["glyphSupport"], "unverified")
         self.assertEqual(report["recommendation"], "portable")
         self.assertEqual(report["samples"]["caps"], "")
+
+    @contextmanager
+    def tmux_server(self):
+        """Run a private tmux server; yield its socket name and a command runner."""
+        socket_dir = self.directory / ".t"
+        socket_dir.mkdir(exist_ok=True)
+        self.env["TMUX_TMPDIR"] = str(socket_dir)
+        self.env.pop("TMUX", None)
+        socket = "q" + str(os.getpid())
+
+        def tmux(*args):
+            result = subprocess.run(["tmux", "-L", socket, *args], env=self.env,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.rstrip("\n")
+
+        tmux("-f", "/dev/null", "new-session", "-d", "-s", "fixture", "sleep 120")
+        try:
+            yield socket, tmux
+        finally:
+            tmux("kill-server")
+
+    def test_tmux_sync_reads_dollar_values_back_verbatim(self):
+        # tmux 3.4 prints `$NAME` as `\$NAME`, even for show-options -v.
+        with self.tmux_server() as (socket, tmux):
+            original = r"#(echo $USER ${HOME} \$kept)"
+            tmux("set-option", "-g", "status-right", original)
+            length = tmux("display-message", "-p", "#{n:status-right}")
+            self.assertEqual(length, str(len(original)))
+            tmux("set-option", "-g", "@showy-quota-popup-key", "F12")
+            for side in ("right", "right", "left", "right", "off"):
+                tmux("set-option", "-g", "@showy-quota-position", side)
+                self.command("tmux", "sync", "--socket", socket)
+            self.assertEqual(tmux("display-message", "-p", "#{n:status-right}"), length)
+            self.assertNotIn("CodexBar usage", tmux("list-keys", "-T", "prefix"))
+
+    def test_tmux_sync_adopts_state_saved_with_printed_bindings(self):
+        with self.tmux_server() as (socket, tmux):
+            def printed_binding():
+                return next(line for line in tmux("list-keys", "-T", "prefix").splitlines()
+                            if " F12 " in line)
+
+            tmux("bind-key", "-T", "prefix", "F12", "display-message", "ORIGINAL")
+            original = printed_binding()
+            tmux("set-option", "-g", "@showy-quota-popup-key", "F12")
+            self.command("tmux", "sync", "--socket", socket)
+            state = {"popup": {"key": "F12", "original": original, "managed": printed_binding()}}
+            tmux("set-option", "-g", "@showy-quota-managed-state", json.dumps(state))
+            tmux("set-option", "-g", "@showy-quota-popup-key", "off")
+            self.command("tmux", "sync", "--socket", socket)
+            self.assertEqual(printed_binding(), original)
 
     def test_tmux_move_update_off_restore(self):
         socket_dir = ROOT / ".t"

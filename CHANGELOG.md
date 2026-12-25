@@ -32,6 +32,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `usage.details` rows, e-mail addresses in any other text, and credentials
   in provider errors and diagnostics. Before, it left them in the fixture.
   Check fixtures recorded earlier before you publish them.
+- `showy-quota tmux sync` and `--tmux-doctor` work on tmux 3.4 after the first
+  sync with a popup key. That release prints `$NAME` as `\$NAME`, so the saved
+  state failed to parse, `off` could not restore anything, and each rewrite of a
+  status side added one backslash to values such as `#(echo $USER)`.
 
 ## [0.10.0] — 2026-12-11
 

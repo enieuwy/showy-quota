@@ -11,6 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_KEY = "@showy-quota-managed-state"
+PRINTED_DOLLAR = re.compile(r"\\(\$[A-Za-z_{])")
 
 
 def main():
@@ -22,12 +23,19 @@ def main():
     parser.add_argument("--tpm", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     prefix = ["tmux"] + (["-L", args.socket] if args.socket else [])
+    escapes_dollar = False
 
     def run(*values, check=True):
         result = subprocess.run(prefix + list(values), text=True, capture_output=True)
         if check and result.returncode:
             raise ValueError(result.stderr.strip() or "tmux command failed")
-        return result.stdout.rstrip("\n")
+        output = result.stdout.rstrip("\n")
+        return PRINTED_DOLLAR.sub(r"\1", output) if escapes_dollar else output
+
+    # tmux 3.4 adds a backslash before `$NAME` and `${` in everything it prints,
+    # raw option values included. The stored value is intact, so probe for the
+    # quirk and drop that backslash when reading.
+    escapes_dollar = run("display-message", "-p", "$x", check=False) == r"\$x"
 
     def read_binding(key):
         # Some tmux versions return no rows when list-keys gets a key argument.
@@ -49,6 +57,11 @@ def main():
     previous = json.loads(option(STATE_KEY, "{}") or "{}")
     if not isinstance(previous, dict):
         raise ValueError("invalid managed state; refusing to change tmux")
+    saved_popup = previous.get("popup", {})
+    if escapes_dollar and r"\\${XDG_CONFIG_HOME" in saved_popup.get("managed", ""):
+        # State saved before that probe existed holds the bindings as printed.
+        for field in ("managed", "original"):
+            saved_popup[field] = PRINTED_DOLLAR.sub(r"\1", saved_popup.get(field, ""))
     renderer = os.path.expanduser(option("@showy-quota-bin", str(ROOT / "bin/showy-quota-tmux-bar")))
     side = option("@showy-quota-position", "right")
     if side in ("off", "none", "disabled"):
