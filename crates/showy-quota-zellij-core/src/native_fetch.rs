@@ -329,15 +329,35 @@ impl Config {
             refresh.clamp(1, 60),
         );
         let serve_interval = env_u64("SHOWY_QUOTA_CODEXBAR_SERVE_REFRESH_INTERVAL_SECONDS", 0);
+        let failure_path = |name: &str, default: &str| {
+            nonempty_env(name)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| cache_dir.join(default))
+        };
         Self {
             usage_file,
             usage_stamp,
             usage_lock,
-            provider_failure_dir: cache_dir.join("provider-failures"),
-            serve_failure_stamp: cache_dir.join("serve-failed-at"),
-            serve_failure_count_file: cache_dir.join("serve-failed-count"),
-            cli_failure_stamp: cache_dir.join("cli-failed-at"),
-            discovery_failure_stamp: cache_dir.join("config-providers-failed-at"),
+            provider_failure_dir: failure_path(
+                "SHOWY_QUOTA_PROVIDER_FAILURE_DIR",
+                "provider-failures",
+            ),
+            serve_failure_stamp: failure_path(
+                "SHOWY_QUOTA_CODEXBAR_SERVE_FAILURE_STAMP",
+                "serve-failed-at",
+            ),
+            serve_failure_count_file: failure_path(
+                "SHOWY_QUOTA_CODEXBAR_SERVE_FAILURE_COUNT_FILE",
+                "serve-failed-count",
+            ),
+            cli_failure_stamp: failure_path(
+                "SHOWY_QUOTA_CODEXBAR_CLI_FAILURE_STAMP",
+                "cli-failed-at",
+            ),
+            discovery_failure_stamp: failure_path(
+                "SHOWY_QUOTA_CODEXBAR_CONFIG_PROVIDERS_FAILURE_STAMP",
+                "config-providers-failed-at",
+            ),
             cache_dir,
             pid_file,
             bin: nonempty_env("SHOWY_QUOTA_CODEXBAR_BIN").unwrap_or_else(|| "codexbar".into()),
@@ -3329,6 +3349,44 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout)
             );
         }
+    }
+
+    #[test]
+    fn configured_failure_paths_replace_the_cache_directory_defaults() {
+        const CHILD: &str = "SHOWY_QUOTA_NATIVE_PATHS_CHILD";
+        if let Ok(root) = std::env::var(CHILD) {
+            let root = PathBuf::from(root);
+            let config = Config::from_env();
+            assert_eq!(config.serve_failure_stamp, root.join("serve-at"));
+            assert_eq!(config.serve_failure_count_file, root.join("serve-count"));
+            assert_eq!(config.cli_failure_stamp, root.join("cli-at"));
+            assert_eq!(config.discovery_failure_stamp, root.join("discovery-at"));
+            assert_eq!(config.provider_failure_dir, root.join("providers"));
+            return;
+        }
+        let dir = TestDir::new();
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "native_fetch::tests::configured_failure_paths_replace_the_cache_directory_defaults",
+            ])
+            .env(CHILD, &dir.0)
+            .env("SHOWY_QUOTA_CACHE_DIR", dir.0.join("cache"))
+            .env("SHOWY_QUOTA_CODEXBAR_SERVE_FAILURE_STAMP", dir.0.join("serve-at"))
+            .env("SHOWY_QUOTA_CODEXBAR_SERVE_FAILURE_COUNT_FILE", dir.0.join("serve-count"))
+            .env("SHOWY_QUOTA_CODEXBAR_CLI_FAILURE_STAMP", dir.0.join("cli-at"))
+            .env(
+                "SHOWY_QUOTA_CODEXBAR_CONFIG_PROVIDERS_FAILURE_STAMP",
+                dir.0.join("discovery-at"),
+            )
+            .env("SHOWY_QUOTA_PROVIDER_FAILURE_DIR", dir.0.join("providers"))
+            .output()
+            .expect("isolated config test");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
     }
 
     struct TestEndpoint {

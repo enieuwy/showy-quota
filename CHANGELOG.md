@@ -14,6 +14,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A failure stamp dated in the future, left by a clock that was later set
   back, no longer suppresses a provider, the CLI, or serve until the clock
   catches up.
+- The fetcher honours the documented failure-file settings again
+  (`SHOWY_QUOTA_CODEXBAR_SERVE_FAILURE_STAMP`, `…_SERVE_FAILURE_COUNT_FILE`,
+  `…_CLI_FAILURE_STAMP`, `…_CONFIG_PROVIDERS_FAILURE_STAMP`, and
+  `SHOWY_QUOTA_PROVIDER_FAILURE_DIR`). The native fetcher always wrote to
+  the cache directory.
 
 ## [0.10.0] — 2026-12-11
 
