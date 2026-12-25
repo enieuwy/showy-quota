@@ -850,10 +850,16 @@ fn vertical_windows<'a>(
         let Some(window) = named.window.as_ref() else {
             continue;
         };
-        if let Some(kept) = picked
-            .iter_mut()
-            .find(|kept| same_render_window(kept.window, window))
+        // Two slots can carry the same reading (both weekly pools unused), so
+        // the next nameless match takes the title before a named one absorbs
+        // the extra.
+        let same = |kept: &PickedWindow<'_>| same_render_window(kept.window, window);
+        if let Some(index) = picked
+            .iter()
+            .position(|kept| kept.title.is_none() && same(kept))
+            .or_else(|| picked.iter().position(same))
         {
+            let kept = &mut picked[index];
             if kept.title.is_none() {
                 kept.title = named.title.as_deref();
             }
@@ -4253,6 +4259,35 @@ mod tests {
 
         // The duplicate extras add no lines, but their names beat slot ordinals:
         // the distinction the reader cares about is the model family.
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains(" 7dᴳ "), "{lines:?}");
+        assert!(lines[1].contains(" 7dᶜ "), "{lines:?}");
+    }
+
+    /// Two weekly model-pool slots plus the named extras that republish them.
+    fn weekly_pools(slots: [(i32, &str); 2], extras: [(i32, &str); 2]) -> String {
+        let window = |(used, reset): (i32, &str)| {
+            format!(r#"{{"usedPercent":{used},"resetsAt":"{reset}","windowMinutes":10080}}"#)
+        };
+        format!(
+            r#"[{{"provider":"antigravity","usage":{{"primary":{},"secondary":{},
+                "extraRateWindows":[{{"title":"Gemini weekly","window":{}}},
+                    {{"title":"Claude/GPT weekly","window":{}}}]}}}}]"#,
+            window(slots[0]),
+            window(slots[1]),
+            window(extras[0]),
+            window(extras[1])
+        )
+    }
+
+    #[test]
+    fn vertical_names_each_of_two_slots_with_the_same_reading() {
+        let same = (100, "2099-01-03T00:00:00Z");
+        let lines = vertical_lines(
+            weekly_pools([same, same], [same, same]).as_bytes(),
+            &RenderConfig::default(),
+            base_options(false),
+        );
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains(" 7dᴳ "), "{lines:?}");
         assert!(lines[1].contains(" 7dᶜ "), "{lines:?}");

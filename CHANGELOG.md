@@ -84,6 +84,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - SketchyBar ring popup: beside a selected extra window alone, the note explains
   the countdown as the ring's, and an empty ring as an empty pool. The label
   never counted the extra's bar.
+- Vertical view: two model-pool windows with the same length, reset and usage
+  each keep their pool name (`7dᴳ` and `7dᶜ`). Before, both names went to the
+  first line and the second read a bare `7d`.
 
 ## [0.10.0] — 2026-12-11
 
