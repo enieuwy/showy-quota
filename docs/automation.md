@@ -240,7 +240,7 @@ cycle. The fetch result controls the exit code; repaint failures do not.
 ## `showy-quota prompt`
 
 ```
-showy-quota prompt [--ansi] [--provider ID]
+showy-quota prompt [--ansi] [--provider ID] [--format SPEC]
 ```
 
 Prints one line with no trailing whitespace for the **worst-remaining**
@@ -259,14 +259,17 @@ provider. With no data (empty cache) it prints `AI ?`.
   remaining-quota thresholds: green at or above `SHOWY_QUOTA_GOOD_MIN_REMAINING`
   (default `40`), yellow at or above `SHOWY_QUOTA_WARN_MIN_REMAINING`
   (default `15`), and red below it. `NO_COLOR` suppresses color entirely.
+- `--format SPEC` replaces the segment with a template of `{provider}`,
+  `{sigil}`, `{used}`, `{remaining}`, `{countdown}`, `{class}`, `{window}`, and
+  `{stale}`. Write literal braces as `{{` and `}}`; an unknown field exits 2.
 - A stale cache appends the configured stale glyph (`SHOWY_QUOTA_STALE_GLYPH`,
   default `⚠`).
-- `prompt` **always exits 0** (except on a bad flag) — a prompt segment must
+- `prompt` **always exits 0** (except on a bad flag or template) — a prompt segment must
   never break a shell.
 
 ### Fast by default (no fetch)
 
-`prompt` reads the cache **as-is** (`showy-quota-state --no-fetch`) and never
+`prompt` reads the cache **as-is** through the native renderer and never
 performs a network refresh. This keeps it well under the ~500ms budget prompt
 frameworks allow (starship's `command_timeout` defaults to `500`). A cold
 CodexBar collection can take seconds, so refreshing is opt-in:
