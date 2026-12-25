@@ -4679,6 +4679,69 @@ esac"#);
     }
 
     #[test]
+    fn all_error_serve_responses_count_as_failures_until_the_cli_takes_over() {
+        let dir = TestDir::new();
+        let mut config = dir.config();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("serve fixture");
+        config.serve_url = format!("http://{}", listener.local_addr().expect("address"));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                let mut request = Vec::new();
+                let mut buffer = [0; 2048];
+                while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    match stream.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(count) => request.extend_from_slice(&buffer[..count]),
+                    }
+                }
+                let body = if request.starts_with(b"GET /usage") {
+                    r#"[{"provider":"codex","error":{"message":"login failed"}}]"#
+                } else {
+                    r#"{"status":"ok","version":"1.2.3"}"#
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        config.bin = dir.script(
+            "codexbar",
+            r#"case "$1" in
+--version) echo 1.2.3 ;;
+config) printf '%s\n' '[{"provider":"codex","enabled":true}]' ;;
+usage) printf '%s\n' '[{"provider":"codex","usage":{"primary":{"usedPercent":25}}}]' ;;
+*) exit 1 ;;
+esac"#,
+        );
+        ensure_cache_dir(&config).expect("cache");
+        // The cache came from serve, so the failure backoff never skips serve.
+        std::fs::write(
+            &config.usage_file,
+            r#"{"schema":"showy-quota/cache@2","source":"serve","providers":[{"provider":"codex","usage":{"primary":{"usedPercent":42}}}],"providerMeta":{"codex":{"source":"serve","updatedAt":1000}}}"#,
+        )
+        .expect("last-known cache");
+        for failures in 1..config.serve_failures_before_cli as i64 {
+            let guard = acquire_lock(&config).expect("lease");
+            assert!(refresh_via_coordinator(&config, &guard).is_err());
+            assert_eq!(
+                read_epoch_file(&config.serve_failure_count_file),
+                Some(failures)
+            );
+        }
+        let guard = acquire_lock(&config).expect("lease");
+        refresh_via_coordinator(&config, &guard).expect("CLI fallback");
+        let cache = read_valid_cache(&config).expect("fresh cache");
+        assert_eq!(
+            cache.providers[0]["usage"]["primary"]["usedPercent"], 25,
+            "the CLI measurement replaces the stale one"
+        );
+    }
+
+    #[test]
     fn native_url_guard_rejects_invalid_authorities_before_requests() {
         let dir = TestDir::new();
         let mut config = dir.config();

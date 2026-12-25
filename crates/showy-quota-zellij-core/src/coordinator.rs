@@ -1821,7 +1821,10 @@ impl State {
             && !payload_has_renderable_provider(&records)
             && self.last_payload.is_some()
         {
-            return self.render_failure();
+            // render_failure reports whether the text changed, not acceptance:
+            // the caller must count this response as a serve failure.
+            self.render_failure();
+            return false;
         }
 
         // When serve returns a fresh aggregate, refresh per-provider state so
@@ -3724,10 +3727,10 @@ mod tests {
         state.set_time(1_000.0);
         assert!(state.restore_payload(old.clone(), Source::Serve, 1_000.0));
         state.set_time(2_000.0);
-        state.accept_payload(
+        assert!(!state.accept_payload(
             br#"[{"provider":"codex","error":{"message":"login failed"}}]"#.to_vec(),
             Source::Serve,
-        );
+        ));
         assert_eq!(state.last_payload, Some(old));
         assert_eq!(state.last_success_seconds, Some(1_000.0));
         let codex = &state.provider_states["codex"];

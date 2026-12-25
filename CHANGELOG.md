@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- A `codexbar serve` response in which every provider failed now counts as a
+  serve failure, so the fetcher falls back to the CLI after
+  `SHOWY_QUOTA_CODEXBAR_SERVE_FAILURES_BEFORE_CLI` of them. Before, it was
+  never counted, and the cache stayed stale even when the CLI worked.
+
 ## [0.10.0] — 2026-12-11
 
 ### Upgrading
