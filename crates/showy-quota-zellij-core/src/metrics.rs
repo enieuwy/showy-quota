@@ -1204,7 +1204,8 @@ fn redact_headers(input: &str) -> String {
 }
 
 // Replace email addresses (local@domain.tld, tld >= 2 alpha) with a placeholder.
-fn redact_emails(input: &str) -> String {
+/// Replace every e-mail address in free text.
+pub fn redact_emails(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
@@ -1284,7 +1285,7 @@ fn redact_home(input: &str) -> String {
 // crosses the CLI/plugin output boundary (logs, pasted diagnostics, the
 // `showy-quota-state` document). Every consumer of the metrics renderer is
 // protected, not only the state surface.
-pub(crate) fn sanitize_error_message(value: &Value) -> String {
+pub fn sanitize_error_message(value: &Value) -> String {
     let raw = match value {
         Value::Null => String::new(),
         Value::String(message) => message.clone(),

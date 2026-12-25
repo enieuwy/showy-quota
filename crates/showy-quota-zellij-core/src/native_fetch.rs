@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use showy_quota_zellij_core::codexbar::{cache_payload_is_usable, cache_record_is_usable};
 use showy_quota_zellij_core::coordinator::{self, CliFallback, Effect, Event, Source, State};
+use showy_quota_zellij_core::metrics::{redact_emails, sanitize_error_message};
 use showy_quota_zellij_core::{
     parse_provider_config_payload, parse_usage_payload, parse_usage_payload_indexed,
     valid_provider_id, RenderConfig,
@@ -2911,9 +2912,15 @@ fn canonical_array_bytes(payload: &[u8]) -> Result<Vec<u8>, String> {
     serde_json::to_vec(&providers).map_err(|error| format!("encode: {error}"))
 }
 
+/// Mask a live capture for a public fixture: identity fields, e-mail addresses
+/// in any other text, and credentials in provider errors.
 fn sanitize_value(value: &mut serde_json::Value) {
-    const IDENTITY_KEYS: [&str; 10] = [
+    const IDENTITY_KEYS: [&str; 14] = [
         "email",
+        "accountEmail",
+        "signedInEmail",
+        "accountOrganization",
+        "account",
         "username",
         "user",
         "userId",
@@ -2926,19 +2933,34 @@ fn sanitize_value(value: &mut serde_json::Value) {
     ];
     match value {
         serde_json::Value::Object(map) => {
-            for key in IDENTITY_KEYS {
-                if map.contains_key(key) {
-                    map.insert(key.to_string(), serde_json::Value::String("***".into()));
+            for (key, child) in map.iter_mut() {
+                if IDENTITY_KEYS.contains(&key.as_str()) {
+                    if !child.is_null() {
+                        *child = serde_json::Value::String("***".into());
+                    }
+                } else if key == "error" {
+                    sanitize_error(child);
+                } else {
+                    sanitize_value(child);
                 }
-            }
-            for (_, child) in map.iter_mut() {
-                sanitize_value(child);
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
                 sanitize_value(item);
             }
+        }
+        serde_json::Value::String(text) => *text = redact_emails(text),
+        _ => {}
+    }
+}
+
+fn sanitize_error(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => map.values_mut().for_each(sanitize_error),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(sanitize_error),
+        serde_json::Value::String(_) => {
+            *value = serde_json::Value::String(sanitize_error_message(value));
         }
         _ => {}
     }
@@ -4806,6 +4828,38 @@ esac"#,
             commands.lines().next(),
             Some("config providers --format json --pretty")
         );
+    }
+
+    #[test]
+    fn sanitized_recording_masks_codexbar_identity_and_emails_in_text() {
+        let mut value = serde_json::json!([{
+            "provider": "codex",
+            "account": "private@example.com",
+            "note": "private@example.com signed out",
+            "error": {"code": 1, "message": "login failed for private@example.com; token private0123456789abcdef0123"},
+            "openaiDashboard": {"signedInEmail": "private@example.com"},
+            "usage": {
+                "accountEmail": "private@example.com",
+                "accountOrganization": "Private Org",
+                "identity": {
+                    "providerID": "codex",
+                    "accountEmail": "private@example.com",
+                    "accountOrganization": null,
+                    "loginMethod": "plus"
+                },
+                "primary": {"usedPercent": 25, "resetsAt": "2099-01-01T00:00:00Z"}
+            }
+        }]);
+        sanitize_value(&mut value);
+        let text = value.to_string();
+        assert!(!text.to_lowercase().contains("private"), "{text}");
+        assert_eq!(value[0]["error"]["code"], 1);
+        let usage = &value[0]["usage"];
+        assert_eq!(usage["identity"]["providerID"], "codex");
+        assert_eq!(usage["identity"]["loginMethod"], "plus");
+        assert!(usage["identity"]["accountOrganization"].is_null());
+        assert_eq!(usage["primary"]["usedPercent"], 25);
+        assert_eq!(usage["primary"]["resetsAt"], "2099-01-01T00:00:00Z");
     }
 
     #[test]

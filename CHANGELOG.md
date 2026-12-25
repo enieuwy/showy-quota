@@ -25,6 +25,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A refresh, pidfile write, or `--record` that fails (a full disk, for
   example) removes its temporary file. Before, every failed refresh left
   another `.usage.<pid>.tmp` in the cache directory.
+- `showy-quota-fetch --record --sanitize` (`make record-fixture`) masks
+  CodexBar's own identity fields (`accountEmail`, `accountOrganization`,
+  `signedInEmail`, `account`), e-mail addresses in any other text, and
+  credentials in provider errors. Before, it left them in the fixture.
+  Check fixtures recorded earlier before you publish them.
 
 ## [0.10.0] — 2026-12-11
 
