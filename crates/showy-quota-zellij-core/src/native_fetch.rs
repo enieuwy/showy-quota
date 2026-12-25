@@ -3219,6 +3219,26 @@ mod tests {
         assert!(parse_local_epoch("%a %b %e %T %Y", "Mon Feb 30 00:00:00 2024").is_err());
     }
 
+    /// Re-run one test alone in a child process. Returns true in the parent,
+    /// once the child has passed, and false in the child.
+    fn ran_in_own_process(test: &str) -> bool {
+        const CHILD: &str = "SHOWY_QUOTA_NATIVE_ISOLATED_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return false;
+        }
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", &format!("native_fetch::tests::{test}")])
+            .env(CHILD, "1")
+            .output()
+            .expect("isolated test");
+        let report = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && report.contains("1 passed"),
+            "{report}"
+        );
+        true
+    }
+
     /// Write an executable from a child process. A descriptor open for writing
     /// in this process would leak into children that other tests fork, and
     /// running the file then fails with "Text file busy" until they exec.
@@ -3564,23 +3584,8 @@ mod tests {
     }
     #[test]
     fn fixture_commands_run_while_other_threads_fork() {
-        // Constant forking can interrupt system calls in other threads, so it
-        // runs in a process of its own.
-        const CHILD: &str = "SHOWY_QUOTA_NATIVE_FORK_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-                .args([
-                    "--exact",
-                    "native_fetch::tests::fixture_commands_run_while_other_threads_fork",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .expect("isolated fork test");
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
+        // Constant forking can interrupt system calls in other threads.
+        if ran_in_own_process("fixture_commands_run_while_other_threads_fork") {
             return;
         }
         let dir = TestDir::new();
@@ -3595,7 +3600,7 @@ mod tests {
                     }
                 });
             }
-            let failure = (0..60).find_map(|index| {
+            let failure = (0..150).find_map(|index| {
                 let command = dir.script(&format!("command-{index}"), "exit 0");
                 std::process::Command::new(command).status().err()
             });
@@ -5089,6 +5094,11 @@ esac"#,
 
     #[test]
     fn fetch_deadline_publishes_what_the_cycle_already_measured() {
+        // A hung command holds the process-wide signal guard until it is cut
+        // short, which would stall every other test that runs a command.
+        if ran_in_own_process("fetch_deadline_publishes_what_the_cycle_already_measured") {
+            return;
+        }
         let dir = TestDir::new();
         let mut config = dir.config();
         config.bin = dir.script(
@@ -5105,7 +5115,7 @@ esac"#,
         // Only the budget may cut a call short, however loaded the machine is.
         config.cli_timeout = 60;
         config.discovery_timeout = 60;
-        let budget = Duration::from_secs(6);
+        let budget = Duration::from_secs(4);
         let guard = acquire_lock(&config).expect("lease");
         let fetched = fetch_once_within(&config, &guard, FetchMode::Refresh, budget)
             .expect("the measured provider is published");
@@ -5119,6 +5129,11 @@ esac"#,
 
     #[test]
     fn fetch_deadline_never_republishes_the_old_cache_as_new() {
+        // A hung command holds the process-wide signal guard until it is cut
+        // short, which would stall every other test that runs a command.
+        if ran_in_own_process("fetch_deadline_never_republishes_the_old_cache_as_new") {
+            return;
+        }
         let dir = TestDir::new();
         let mut config = dir.config();
         config.bin = dir.script(
