@@ -3621,6 +3621,39 @@ mod tests {
         assert!(response.ends_with(r#"{"status":"ok","version":"1.2.3"}"#));
     }
 
+    #[test]
+    fn fake_serve_ports_cannot_be_taken_by_ephemeral_listeners() {
+        let first = FakeNativeServe::new();
+        let second = FakeNativeServe::new();
+        assert_ne!(first.config.serve_port, second.config.serve_port);
+        // The first ephemeral port is 32768 on Linux and 49152 on macOS.
+        for fixture in [&first, &second] {
+            let port: u16 = fixture.config.serve_port.parse().expect("fixture port");
+            assert!(
+                (1024..32768).contains(&port),
+                "ephemeral fixture port {port}"
+            );
+        }
+    }
+
+    /// A port for a server that starts later and restarts. It lies below the
+    /// ephemeral range, so no other listener or connection is given it while
+    /// the server is down. Each process takes its own block. The probe only
+    /// connects: a listener would leak into children that other tests fork.
+    fn fixture_port() -> u16 {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let base = 20_000 + std::process::id() % 190 * 64;
+        loop {
+            let offset = NEXT.fetch_add(1, Ordering::SeqCst);
+            assert!(offset < 64, "no free fixture port");
+            let port = u16::try_from(base + offset).expect("fixture port");
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+                return port;
+            }
+        }
+    }
+
     struct FakeNativeServe {
         dir: TestDir,
         config: Config,
@@ -3629,8 +3662,7 @@ mod tests {
     impl FakeNativeServe {
         fn new() -> Self {
             let dir = TestDir::new();
-            let reservation = std::net::TcpListener::bind("127.0.0.1:0").expect("fixture port");
-            let port = reservation.local_addr().expect("fixture address").port();
+            let port = fixture_port();
             let config = Self::config(&dir, port);
             // macOS framework launchers replace argv[0] while they start the real
             // interpreter. Bypass that launcher so exec -a preserves the owned
@@ -3714,7 +3746,6 @@ LoopbackHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 "#,
             )
             .expect("fake endpoint process");
-            drop(reservation);
             Self { dir, config }
         }
 
