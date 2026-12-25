@@ -70,6 +70,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The SketchyBar strip keeps updating when showy-quota is installed under a path
   with a space or a shell metacharacter. The trigger's `script` was unquoted,
   so only the first draw ran.
+- The tmux popup key accepts every spelling tmux does. With `PageUp`, `f12`, or
+  `^o`, which tmux lists as `PPage`, `F12`, and `C-o`, a sync overwrote the
+  existing binding without saving it, and `off` deleted the key.
 
 ## [0.10.0] — 2026-12-11
 

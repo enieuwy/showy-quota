@@ -11,6 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_KEY = "@showy-quota-managed-state"
+KEY_TABLE = "showy-quota-key-name"
 PRINTED_DOLLAR = re.compile(r"\\(\$[A-Za-z_{])")
 
 
@@ -45,6 +46,16 @@ def main():
     # raw option values included. The stored value is intact, so probe for the
     # quirk and drop that backslash when reading.
     escapes_dollar = run("display-message", "-p", "$x", check=False) == r"\$x"
+
+    def printed_key(key):
+        # PageUp lists as PPage, f12 as F12 and ^o as C-o, and some spellings
+        # differ between tmux versions. Ask tmux through a scratch key table.
+        run("bind-key", "-T", KEY_TABLE, key, "display-message")
+        try:
+            tokens = shlex.split(run("list-keys", "-T", KEY_TABLE))
+            return tokens[tokens.index("-T") + 2]
+        finally:
+            run("unbind-key", "-a", "-T", KEY_TABLE)
 
     def read_binding(key):
         # Some tmux versions return no rows when list-keys gets a key argument.
@@ -132,16 +143,27 @@ def main():
         popup_key = ""
     if popup_key and not re.fullmatch(r"[A-Za-z0-9+!@#$%^&*()_={}\[\]:;,.?/~<>|-]+", popup_key):
         raise ValueError("unsupported popup key")
+    popup_option = popup_key
+    apply = args.action == "sync" and not args.dry_run
     old_popup = previous.get("popup", {})
     old_key = old_popup.get("key")
+    if popup_key and popup_key == old_popup.get("option"):
+        popup_key = old_key
+    elif popup_key and apply:
+        popup_key = printed_key(popup_key)
+    if old_key and not old_popup.get("managed") and apply:
+        # Saved before key names were resolved: only the popup itself is ours.
+        old_key = printed_key(old_key)
+        if "SHOWY_QUOTA_CODEXBAR_BIN" in read_binding(old_key):
+            old_popup["managed"] = read_binding(old_key)
     binding = read_binding(old_key) if old_key else ""
-    if old_key and binding == old_popup.get("managed"):
+    if binding and binding == old_popup.get("managed"):
         if old_key != popup_key:
             commands.append(binding_command(old_key, old_popup.get("original")))
     popup = None
     if popup_key:
         current_binding = read_binding(popup_key)
-        original_binding = old_popup.get("original", "") if old_key == popup_key and current_binding == old_popup.get("managed") else current_binding
+        original_binding = old_popup.get("original", "") if old_key == popup_key and binding and current_binding == old_popup.get("managed") else current_binding
         interval = option("@showy-quota-popup-interval", "30")
         if not interval.isdecimal() or not 1 <= int(interval) <= 86400:
             raise ValueError("@showy-quota-popup-interval must be from 1 to 86400")
@@ -163,15 +185,15 @@ def main():
                 "-w", dimensions["width"],
                 "-T", option("@showy-quota-popup-title", "CodexBar usage").replace("#", "##"), popup_command]
         commands.append(bind)
-        popup = {"key": popup_key, "original": original_binding}
+        popup = {"key": popup_key, "option": popup_option, "original": original_binding}
         new_state["popup"] = popup
     duplicates = sum(text.count("showy-quota-tmux-bar") for text in status.values())
     report = {"renderer": renderer, "executable": executable, "position": side,
-              "statusLength": int(length), "separator": separator, "popupKey": popup_key,
+              "statusLength": int(length), "separator": separator, "popupKey": popup_option,
               "managed": previous, "status": status, "desiredStatus": desired,
               "duplicateSegments": max(0, duplicates - 1), "commands": [prefix + c for c in commands],
               "repair": shlex.join([str(ROOT / "bin/showy-quota"), "tmux", "sync"] + (["--socket", args.socket] if args.socket else [])),
-              "applied": args.action == "sync" and not args.dry_run}
+              "applied": apply}
     if report["applied"]:
         undo = []
         try:
@@ -209,7 +231,7 @@ def main():
         print(json.dumps(report, indent=2))
     else:
         print(f"renderer: {renderer} (executable={executable})")
-        print(f"position: {side}; length: {length}; popup: {popup_key or 'off'}")
+        print(f"position: {side}; length: {length}; popup: {popup_option or 'off'}")
         print(f"duplicate segments: {report['duplicateSegments']}")
         for command in report["commands"]:
             print(shlex.join(command))

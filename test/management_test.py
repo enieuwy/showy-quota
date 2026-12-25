@@ -191,6 +191,43 @@ class ManagementTests(unittest.TestCase):
                     self.assertEqual(bindings(), before)
             self.assertEqual(tmux("show-options", "-gqv", "@leaked"), "")
 
+    def test_tmux_popup_key_accepts_every_tmux_spelling(self):
+        # tmux prints PageUp as PPage, f12 as F12 and ^o as C-o.
+        with self.tmux_server() as (socket, tmux):
+            def bindings():
+                return tmux("list-keys", "-T", "prefix")
+
+            def sync(key):
+                tmux("set-option", "-g", "@showy-quota-popup-key", key)
+                self.command("tmux", "sync", "--socket", socket)
+
+            tmux("bind-key", "-T", "prefix", "F12", "display-message", "MINE")
+            before = bindings()
+            tables = tmux("list-keys").count("\n")
+            for key in ("PageUp", "f12", "^o"):
+                with self.subTest(key=key):
+                    sync(key)
+                    self.assertIn("CodexBar usage", bindings())
+                    sync(key)
+                    report = json.loads(self.command("tmux", "doctor", "--socket", socket, "--json").stdout)
+                    self.assertEqual(report["popupKey"], key)
+                    self.assertFalse([c for c in report["commands"] if "if-shell" in c], report["commands"])
+                    sync("off")
+                    self.assertEqual(bindings(), before)
+            self.assertEqual(tmux("list-keys").count("\n"), tables)
+
+            # State saved while such a key was not recognised owns only the popup.
+            tmux("unbind-key", "-T", "prefix", "PPage")
+            sync("PageUp")
+            lost = json.dumps({"popup": {"key": "PageUp", "original": "", "managed": ""}})
+            tmux("set-option", "-g", "@showy-quota-managed-state", lost)
+            sync("off")
+            self.assertNotIn("CodexBar usage", bindings())
+            tmux("bind-key", "-T", "prefix", "PPage", "display-message", "LATER")
+            tmux("set-option", "-g", "@showy-quota-managed-state", lost)
+            sync("off")
+            self.assertIn("LATER", bindings())
+
     def test_tmux_move_update_off_restore(self):
         socket_dir = ROOT / ".t"
         socket_dir.mkdir(exist_ok=True)
