@@ -19,6 +19,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `…_CLI_FAILURE_STAMP`, `…_CONFIG_PROVIDERS_FAILURE_STAMP`, and
   `SHOWY_QUOTA_PROVIDER_FAILURE_DIR`). The native fetcher always wrote to
   the cache directory.
+- Providers that hang during the CLI fallback no longer discard the results
+  already measured when the 180-second fetch limit is reached. The fetcher
+  publishes them and keeps last-known data for the rest.
 
 ## [0.10.0] — 2026-12-11
 

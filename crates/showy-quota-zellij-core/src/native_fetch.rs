@@ -2059,6 +2059,15 @@ fn completed_fetch(
 /// Drive a full bounded coordinator cycle. Only ordinary refreshes restore the
 /// previous cache. Recording uses the same effects with fresh-only acquisition.
 fn fetch_once(config: &Config, guard: &LockGuard, mode: FetchMode) -> Result<FetchResult, String> {
+    fetch_once_within(config, guard, mode, Duration::from_secs(180))
+}
+
+fn fetch_once_within(
+    config: &Config,
+    guard: &LockGuard,
+    mode: FetchMode,
+    budget: Duration,
+) -> Result<FetchResult, String> {
     let mut state = coordinator_config(config);
     let measurement_epoch = epoch_override().map(|epoch| epoch as f64);
     if mode == FetchMode::Refresh {
@@ -2104,7 +2113,7 @@ fn fetch_once(config: &Config, guard: &LockGuard, mode: FetchMode) -> Result<Fet
     state.update(Event::PermissionRequestResult(
         coordinator::PermissionStatus::Granted,
     ));
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let deadline = Instant::now() + budget;
     let mut scheduled = None;
     let mut cli_collection_started = false;
     let mut serve_failed = false;
@@ -2118,7 +2127,7 @@ fn fetch_once(config: &Config, guard: &LockGuard, mode: FetchMode) -> Result<Fet
         touch_heartbeat(guard);
         for effect in state.take_effects() {
             if Instant::now() >= deadline {
-                return Err("fetch deadline exceeded".into());
+                return deadline_result(&mut state, config, mode);
             }
             if matches!(&effect, Effect::FetchProvider { .. }) && mode == FetchMode::Refresh {
                 if serve_failed
@@ -2221,7 +2230,24 @@ fn fetch_once(config: &Config, guard: &LockGuard, mode: FetchMode) -> Result<Fet
         });
         std::thread::sleep(wait);
     }
+    if Instant::now() >= deadline {
+        return deadline_result(&mut state, config, mode);
+    }
     Err("fetch produced no usable output".into())
+}
+
+/// Hung providers can use up the whole budget. Publish what this cycle did
+/// measure, so they cannot hold back the healthy ones; carried records keep
+/// their own measurement time. A capture must refresh every provider.
+fn deadline_result(
+    state: &mut State,
+    config: &Config,
+    mode: FetchMode,
+) -> Result<FetchResult, String> {
+    if mode == FetchMode::Refresh && state.last_success_seconds.is_some() {
+        return completed_fetch(state, config, mode);
+    }
+    Err("fetch deadline exceeded".into())
 }
 
 fn execute_effect(
@@ -4812,6 +4838,55 @@ esac"#,
             cache.providers[0]["usage"]["primary"]["usedPercent"], 25,
             "the CLI measurement replaces the stale one"
         );
+    }
+
+    #[test]
+    fn fetch_deadline_publishes_what_the_cycle_already_measured() {
+        let dir = TestDir::new();
+        let mut config = dir.config();
+        config.bin = dir.script(
+            "codexbar",
+            r#"case "$1 $3" in
+"config "*) printf '%s\n' '[{"provider":"codex","enabled":true},{"provider":"claude","enabled":true},{"provider":"cursor","enabled":true},{"provider":"gemini","enabled":true}]' ;;
+"usage codex") printf '%s\n' '[{"provider":"codex","usage":{"primary":{"usedPercent":25}}}]' ;;
+usage*) sleep 5 ;;
+*) exit 1 ;;
+esac"#,
+        );
+        ensure_cache_dir(&config).expect("cache");
+        // Two hung providers use up the budget while a third is still queued.
+        let budget = Duration::from_millis(1500);
+        let guard = acquire_lock(&config).expect("lease");
+        let fetched = fetch_once_within(&config, &guard, FetchMode::Refresh, budget)
+            .expect("the measured provider is published");
+        let records: serde_json::Value = serde_json::from_slice(&fetched.payload).expect("payload");
+        assert_eq!(records.as_array().expect("records").len(), 1);
+        assert_eq!(records[0]["usage"]["primary"]["usedPercent"], 25);
+        assert!(fetched.provider_meta.contains_key("codex"));
+        // A capture must refresh every provider, so it still fails.
+        assert!(fetch_once_within(&config, &guard, FetchMode::Record, budget).is_err());
+    }
+
+    #[test]
+    fn fetch_deadline_never_republishes_the_old_cache_as_new() {
+        let dir = TestDir::new();
+        let mut config = dir.config();
+        config.bin = dir.script(
+            "codexbar",
+            r#"case "$1" in
+config) printf '%s\n' '[{"provider":"codex","enabled":true},{"provider":"claude","enabled":true},{"provider":"cursor","enabled":true}]' ;;
+*) sleep 5 ;;
+esac"#,
+        );
+        ensure_cache_dir(&config).expect("cache");
+        std::fs::write(
+            &config.usage_file,
+            br#"[{"provider":"codex","usage":{"primary":{"usedPercent":42}}}]"#,
+        )
+        .expect("old cache");
+        let guard = acquire_lock(&config).expect("lease");
+        let budget = Duration::from_millis(1500);
+        assert!(fetch_once_within(&config, &guard, FetchMode::Refresh, budget).is_err());
     }
 
     #[test]
