@@ -106,10 +106,11 @@ the adapter. The bar sources that file later for shared rendering settings:
 | `SHOWY_QUOTA_STATUSLINE_CAPS` | `1` | `0` drops the Powerline-Extra rounded end caps (U+E0B6 / U+E0B4) on this surface only. Caps are inherited from the bar's defaults / your `SHOWY_QUOTA_CAP_*` config, matching the Zellij and tmux strips; opt out when the agent CLI renders in a font without Nerd Font glyphs, where the caps show as tofu. |
 | `SHOWY_QUOTA_BAR_BIN` | — | Override the resolved `showy-quota-zellij-bar` path (absolute path or a command name on `PATH`). |
 
-Precedence: an explicit `SHOWY_QUOTA_ZELLIJ_BAR_WIDTH` or `SHOWY_QUOTA_CAP_LEFT` /
-`SHOWY_QUOTA_CAP_RIGHT` in your environment or `config.env` still wins on every
-surface, including the statusline. The `SHOWY_QUOTA_STATUSLINE_*` knobs set the
-statusline default only when you have not pinned those global values.
+Precedence: an explicit `SHOWY_QUOTA_ZELLIJ_BAR_WIDTH` in your environment or
+`config.env` still wins over `SHOWY_QUOTA_STATUSLINE_WIDTH`.
+`SHOWY_QUOTA_STATUSLINE_CAPS=0` drops caps set in the environment, but
+`SHOWY_QUOTA_CAP_LEFT` / `SHOWY_QUOTA_CAP_RIGHT` in `config.env` still win,
+because the bar reads that file after the adapter has run.
 
 All of the shared rendering knobs — theme, palette, `SHOWY_QUOTA_TERMINAL_BAR_MODE`,
 `SHOWY_QUOTA_PROVIDER_MODES`, and so on — apply here too; see
