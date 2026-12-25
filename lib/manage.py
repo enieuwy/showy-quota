@@ -98,7 +98,11 @@ def theme_command(args):
         if directory.exists():
             names.update(p.stem for p in directory.glob("*.json"))
         for name in sorted(names):
-            theme_data(name)
+            try:
+                theme_data(name)
+            except (ValueError, OSError) as error:
+                print(f"showy-quota: skipping theme {name}: {error}", file=sys.stderr)
+                continue
             print(name)
         return
     if action in ("show", "validate") and len(args) == 2:

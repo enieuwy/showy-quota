@@ -1077,6 +1077,23 @@ assert_contains "theme list includes custom manifest" $'\nfoo\n' $'\n'"${out}"$'
 out=$(run_theme "${theme_cli_xdg}" theme show catppuccin-mocha-blue | jq -r '.SHOWY_QUOTA_PALETTE_PRIMARY_GOOD')
 assert_equals "user manifest overrides bundled theme" "010203" "${out}"
 
+# One unusable user manifest is left out of the list by name; it must not take
+# the other themes with it.
+theme_broken_xdg=$(mktemp -d "${TMP}/xdg-theme-broken.XXXXXX")
+mkdir -p "${theme_broken_xdg}/showy-quota/themes"
+printf '{' > "${theme_broken_xdg}/showy-quota/themes/aa-syntax.json"
+printf '{"PATH":"/evil"}' > "${theme_broken_xdg}/showy-quota/themes/ab-unknown-key.json"
+rc=0
+out=$(run_theme "${theme_broken_xdg}" --list 2>"${TMP}/theme-broken.err") || rc=$?
+assert_equals "theme list succeeds beside a broken user theme" "0" "${rc}"
+assert_equals "theme list beside a broken user theme keeps every other theme" \
+    "$(run_theme "${TMP}/xdg-theme-none" --list)" "${out}"
+assert_contains "theme list names a theme that is not JSON" "aa-syntax" "$(< "${TMP}/theme-broken.err")"
+assert_contains "theme list names a theme with an unknown key" "ab-unknown-key" "$(< "${TMP}/theme-broken.err")"
+rc=0
+out=$(run_theme "${theme_broken_xdg}" --set ab-unknown-key 2>&1) || rc=$?
+assert_not_contains "a broken user theme is still rejected by set" "rc=0" "rc=${rc}"
+
 theme_current_xdg=$(mktemp -d "${TMP}/xdg-theme-current.XXXXXX")
 out=$(run_theme "${theme_current_xdg}" --current)
 assert_equals "theme current is none without config" "(none)" "${out}"

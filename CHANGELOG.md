@@ -47,6 +47,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `showy-quota --set`, `--unset`, and `config set/unset` write through a
   symlinked `config.env` instead of replacing the link with a regular file and
   leaving the linked dotfile out of date.
+- One broken user theme no longer hides the others from `showy-quota --list`,
+  `theme list`, the selector, and completions. The list skips it with a warning
+  that names it; `--set` and `theme validate` still reject it.
 
 ## [0.10.0] — 2026-12-11
 
