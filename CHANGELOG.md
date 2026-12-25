@@ -53,6 +53,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `showy-quota --diagnose` lists only the environment variables that are set
   under "Env knobs (set values only)", like its JSON `env` object. It had
   listed every default.
+- `showy-quota --diagnose` prints `theme: (none)` when no theme is selected
+  instead of an empty value.
 
 ## [0.10.0] — 2026-12-11
 

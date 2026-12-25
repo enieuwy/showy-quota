@@ -856,7 +856,9 @@ diagnose() {
     else
         printf 'config:       %s (none — defaults in effect)\n' "${config_shown}"
     fi
-    printf 'theme:        %s\n' "$(diagnose_redact_value "$(current_theme_value 2>/dev/null || printf '(none)')")"
+    local theme
+    theme="$(current_theme_value 2>/dev/null || true)"
+    printf 'theme:        %s\n' "$(diagnose_redact_value "${theme:-(none)}")"
     # The config checker loads config.env and every shared default into this
     # process, so take the "set values only" env listing first.
     local var env_knobs=""

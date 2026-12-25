@@ -1257,6 +1257,16 @@ assert_equals "diagnose text lists only the env knobs that are set" \
     "$(printf '%s' "${out}" | jq -r '.env | to_entries[] | "  \(.key)=\(.value)"')" \
     "$(printf '%s\n' "${diag_text}" | sed -n '/^# Env knobs/,/^$/p' | sed '1d;$d')"
 
+assert_contains "diagnose text says when no theme is selected" "theme:        (none)" "$(
+    env -u SHOWY_QUOTA_THEME \
+        PATH="${stub_dir}:${PATH}" \
+        XDG_CONFIG_HOME="${diag_xdg}" \
+        SHOWY_QUOTA_NO_CONFIG=1 \
+        SHOWY_QUOTA_CACHE_DIR="${diag_cache}" \
+        SHOWY_QUOTA_TEST_FIXTURE="${FIXTURE_DIR}/codexbar-mixed.json" \
+        "${REPO_ROOT}/bin/showy-quota" --diagnose
+)"
+
 # --diagnose output is written to be pasted into bug reports, so --redact must
 # strip what only describes this machine (absolute paths, URL hosts) while
 # keeping what a maintainer needs (basenames, ports, versions, counts).
