@@ -1149,6 +1149,18 @@ else
     fail "bogus theme fails without modifying config" "rc=${rc}; before=${theme_before}; after=${theme_after}; out=${out}"
 fi
 
+theme_link_xdg=$(mktemp -d "${TMP}/xdg-theme-link.XXXXXX")
+mkdir -p "${theme_link_xdg}/showy-quota"
+printf 'FOO=1\n' > "${theme_link_xdg}/dotfile.env"
+ln -s ../dotfile.env "${theme_link_xdg}/showy-quota/config.env"
+run_theme "${theme_link_xdg}" --set default
+if [[ -L "${theme_link_xdg}/showy-quota/config.env" ]]; then
+    ok "theme set keeps a symlinked config.env a symlink"
+else
+    fail "theme set keeps a symlinked config.env a symlink" "link replaced by a regular file"
+fi
+assert_equals "theme set writes the target of a symlinked config.env" $'FOO=1\nSHOWY_QUOTA_THEME=default' "$(< "${theme_link_xdg}/dotfile.env")"
+
 theme_preview_xdg=$(mktemp -d "${TMP}/xdg-theme-preview.XXXXXX")
 out=$(run_theme "${theme_preview_xdg}" --preview catppuccin-mocha-blue)
 assert_contains "theme preview uses Catppuccin Mocha Blue primary good RGB" "137;180;250m" "${out}"
