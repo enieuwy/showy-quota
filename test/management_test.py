@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -137,6 +138,24 @@ class ManagementTests(unittest.TestCase):
         finally:
             tmux("kill-server")
 
+    @contextmanager
+    def failing_state_write(self):
+        """Put a tmux on PATH that refuses to save the managed state."""
+        wrapper = self.directory / "fail-bin"
+        wrapper.mkdir(exist_ok=True)
+        script = wrapper / "tmux"
+        script.write_text(
+            '#!/bin/sh\ncase "$*" in *"set-option -gq @showy-quota-managed-state"*)\n'
+            '  echo "injected state write failure" >&2; exit 1 ;;\nesac\n'
+            'exec ' + shlex.quote(shutil.which("tmux")) + ' "$@"\n')
+        script.chmod(0o755)
+        path = self.env["PATH"]
+        self.env["PATH"] = str(wrapper) + os.pathsep + path
+        try:
+            yield
+        finally:
+            self.env["PATH"] = path
+
     def test_tmux_sync_reads_dollar_values_back_verbatim(self):
         # tmux 3.4 prints `$NAME` as `\$NAME`, even for show-options -v.
         with self.tmux_server() as (socket, tmux):
@@ -181,11 +200,19 @@ class ManagementTests(unittest.TestCase):
                     tmux("set-option", "-g", "@showy-quota-popup-key", key)
                     self.command("tmux", "sync", "--socket", socket)
                     self.assertIn("CodexBar usage", bindings())
-                    # Another popup key fails after the old binding is restored.
+                    # Saving the state fails after the old binding is restored
+                    # and the new key is bound; the sync undoes both.
                     managed = bindings()
-                    tmux("set-option", "-g", "@showy-quota-popup-key", "NoSuchKey")
-                    self.command("tmux", "sync", "--socket", socket, success=False)
+                    options = tmux("show-options", "-g")
+                    tmux("set-option", "-g", "@showy-quota-popup-key", "F11")
+                    before_failure = tmux("show-options", "-g")
+                    with self.failing_state_write():
+                        result = self.command("tmux", "sync", "--socket", socket, success=False)
+                    self.assertIn("injected state write failure", result.stderr)
                     self.assertEqual(bindings(), managed)
+                    self.assertEqual(tmux("show-options", "-g"), before_failure)
+                    tmux("set-option", "-g", "@showy-quota-popup-key", key)
+                    self.assertEqual(tmux("show-options", "-g"), options)
                     tmux("set-option", "-g", "@showy-quota-popup-key", "off")
                     self.command("tmux", "sync", "--socket", socket)
                     self.assertEqual(bindings(), before)
