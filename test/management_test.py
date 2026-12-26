@@ -18,7 +18,11 @@ class ManagementTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix=".management-", dir=ROOT)
         self.directory = Path(self.temp.name)
-        self.env = {key: value for key, value in os.environ.items() if not key.startswith("SHOWY_QUOTA_")}
+        # Nothing of the calling terminal: no settings, no terminal identity, and
+        # no path to the caller's tmux server.
+        host = ("TMUX", "TMUX_PANE", "TERM_PROGRAM", "KITTY_WINDOW_ID", "ALACRITTY_WINDOW_ID")
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith("SHOWY_QUOTA_") and key not in host}
         self.env.update(HOME=str(self.directory), XDG_CONFIG_HOME=str(self.directory / "config"),
                         XDG_CACHE_HOME=str(self.directory / "cache"), TERM="xterm-256color")
         self.config = self.directory / "config/showy-quota/config.env"
@@ -123,7 +127,6 @@ class ManagementTests(unittest.TestCase):
         socket_dir = self.directory / ".t"
         socket_dir.mkdir(exist_ok=True)
         self.env["TMUX_TMPDIR"] = str(socket_dir)
-        self.env.pop("TMUX", None)
         socket = "q" + str(os.getpid())
 
         def tmux(*args):
@@ -259,7 +262,6 @@ class ManagementTests(unittest.TestCase):
         socket_dir = ROOT / ".t"
         socket_dir.mkdir(exist_ok=True)
         self.env["TMUX_TMPDIR"] = str(socket_dir)
-        self.env.pop("TMUX", None)
         socket = "q" + str(os.getpid())
 
         def tmux(*args):

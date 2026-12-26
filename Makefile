@@ -418,6 +418,7 @@ uninstall: ## Remove symlinks and copied DATA_DIR that this Makefile created.
 
 test: $(RENDER_BIN) ## Run the smoke-test suite against fixtures (no live codexbar).
 	@$(REPO)/test/render_test.sh
+	@python3 $(REPO)/test/management_test.py
 
 check-deps: ## Verify bash and jq meet the documented version floors.
 	@bash -c '(( BASH_VERSINFO[0] >= $(BASH_MIN) ))' || { \

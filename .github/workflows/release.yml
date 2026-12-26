@@ -194,11 +194,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y bash jq
+          sudo apt-get install -y bash jq tmux
       - name: Install smoke dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install bash jq
+          brew install bash jq tmux
           echo "$(brew --prefix)/bin" >> "${GITHUB_PATH}"
       - name: Derive package version
         id: version

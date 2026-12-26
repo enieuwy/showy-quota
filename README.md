@@ -472,7 +472,7 @@ Configuration developers edit `share/config-manifest.json`, then run
 
 ```sh
 make doctor      # check runtime prerequisites
-make test        # smoke tests over JSON fixtures
+make test        # smoke tests over JSON fixtures, then management tests (needs tmux)
 make plugin      # build showy-quota-zellij.wasm
 make diagnose    # printable bug-report state (`bin/showy-quota --diagnose --json` for JSON)
 ```
