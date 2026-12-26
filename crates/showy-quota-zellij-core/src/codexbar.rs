@@ -844,13 +844,14 @@ pub(crate) fn mirrored_slots(
 }
 
 /// The index of the extra that mirrors each slot, by the rules of
-/// [`mirrored_slots`].
+/// [`mirrored_slots_among`].
 pub(crate) fn mirror_extras(
     provider: &str,
     slots: &[&UsageWindow],
     extras: &[&UsageWindow],
+    exact_only: &[&UsageWindow],
 ) -> Vec<Option<usize>> {
-    pair_slots(provider, slots, extras, &[]).1
+    pair_slots(provider, slots, extras, exact_only).1
 }
 
 /// [`mirrored_slots`] for a surface that also holds windows without live

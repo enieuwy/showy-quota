@@ -358,7 +358,7 @@ pub(crate) fn sanitize_field(value: &str) -> String {
     value.chars().filter(|c| !c.is_control()).collect()
 }
 
-fn measured_extra(extra: &NamedWindow) -> bool {
+pub(crate) fn measured_extra(extra: &NamedWindow) -> bool {
     extra
         .window
         .as_ref()

@@ -12,6 +12,7 @@ use crate::codexbar::{
 use crate::config::RenderConfig;
 use crate::palette::{hex_to_rgb, normalized_hex, Severity};
 use crate::reset::{minutes_until, reset_clock, reset_epoch};
+use crate::sketchybar::measured_extra;
 
 /// Snapshot metadata supplied by the data plane, not parsed from quota records.
 #[derive(Debug, Clone, Copy)]
@@ -850,7 +851,14 @@ fn vertical_windows<'a>(
         .filter_map(|named| Some((named, named.window.as_ref()?)))
         .collect();
     let known_windows: Vec<&UsageWindow> = known.iter().map(|&(_, window)| window).collect();
-    let mirrors = mirror_extras(&record.provider, &present, &known_windows);
+    // Placeholders and kept windows draw no line, but one with a slot's exact
+    // reset still claims that slot, so a near live extra is not its mirror.
+    let quiet: Vec<&UsageWindow> = extras
+        .iter()
+        .filter(|named| measured_extra(named) && !has_known_extra_usage(named))
+        .filter_map(|named| named.window.as_ref())
+        .collect();
+    let mirrors = mirror_extras(&record.provider, &present, &known_windows, &quiet);
     for (extra_index, &(named, window)) in known.iter().enumerate() {
         // Two slots can carry the same reading (both weekly pools unused), so
         // the next nameless match takes the title before a named one absorbs
@@ -4314,6 +4322,23 @@ mod tests {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains(" 7dᴳ "), "{lines:?}");
         assert!(lines[1].contains(" 7dᶜ "), "{lines:?}");
+    }
+
+    #[test]
+    fn vertical_keeps_a_near_pool_beside_a_placeholder_with_the_slots_reset() {
+        let lines = vertical_lines(
+            br#"[{"provider":"antigravity","usage":{
+                "primary":{"usedPercent":0,"resetsAt":"2099-01-03T00:00:00Z","windowMinutes":10080},
+                "extraRateWindows":[
+                    {"title":"Gemini weekly","usageKnown":false,
+                     "window":{"usedPercent":0,"resetsAt":"2099-01-03T00:00:00Z","windowMinutes":10080}},
+                    {"title":"Claude/GPT weekly",
+                     "window":{"usedPercent":0,"resetsAt":"2099-01-03T00:00:30Z","windowMinutes":10080}}
+                ]}}]"#,
+            &RenderConfig::default(),
+            base_options(false),
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
     }
 
     #[test]
