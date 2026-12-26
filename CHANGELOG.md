@@ -44,6 +44,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   read the link instead of its target, so Linux refused every symlink ("mode
   777"). Where a link carries its own safe mode (macOS), the same mistake
   accepted a target that other users could write; such a target is now refused.
+  A target that root owns (home-manager, for example) is accepted.
 - `showy-quota --set`, `--unset`, and `config set/unset` write through a
   symlinked `config.env` instead of replacing the link with a regular file and
   leaving the linked dotfile out of date.

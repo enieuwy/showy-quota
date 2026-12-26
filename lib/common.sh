@@ -189,8 +189,9 @@ showy_quota_bool() {
 # execution in our context. Require a readable regular file (FIFOs/devices fail
 # `-f`); symlinks are intentionally followed and the resolved target is checked,
 # so chezmoi-style symlinked configs keep working. Reject targets owned by a
-# different uid or writable by group/other (SSH-style), warning to stderr so the
-# caller skips the file and keeps rendering with defaults.
+# uid other than ours or root (home-manager links root-owned files) or writable
+# by group/other (SSH-style), warning to stderr so the caller skips the file and
+# keeps rendering with defaults.
 showy_quota_safe_source_file() {
     local path="$1" owner mode
     [[ -f "${path}" && -r "${path}" ]] || return 1
@@ -202,7 +203,7 @@ showy_quota_safe_source_file() {
         # No usable stat(1): fall back to the regular-file/readable check only.
         return 0
     fi
-    if [[ -n "${owner}" && "${owner}" != "${EUID}" ]]; then
+    if [[ -n "${owner}" && "${owner}" != "${EUID}" && "${owner}" != 0 ]]; then
         printf 'showy-quota: refusing to source %q (owned by uid %s, not %s)\n' \
             "${path}" "${owner}" "${EUID}" >&2
         return 1

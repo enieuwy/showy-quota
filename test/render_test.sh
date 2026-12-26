@@ -896,6 +896,11 @@ chmod 666 "${config_link_xdg}/dotfile.env"
 # shellcheck disable=SC2016
 out=$(run_common_eval 'printf "%s" "${SHOWY_QUOTA_REFRESH_SECONDS}"' XDG_CONFIG_HOME="${config_link_xdg}" SHOWY_QUOTA_NO_CONFIG= 2>&1)
 assert_contains "a symlinked config with a world-writable target is refused" "mode 666" "${out}"
+# A root-owned, read-only target (home-manager and similar) is accepted.
+ln -sfn /etc/hosts "${config_link_xdg}/root-owned.env"
+# shellcheck disable=SC2016
+out=$(run_common_eval 'showy_quota_safe_source_file "${XDG_CONFIG_HOME}/root-owned.env" && printf safe' XDG_CONFIG_HOME="${config_link_xdg}" SHOWY_QUOTA_NO_CONFIG=1 2>&1)
+assert_equals "a root-owned config target is accepted" "safe" "${out}"
 
 # Status glyphs carrying control characters fall back to defaults; clean ones stay.
 # shellcheck disable=SC2016
