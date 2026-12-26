@@ -11,7 +11,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_KEY = "@showy-quota-managed-state"
-KEY_TABLE = "showy-quota-key-name"
+# Per process: two syncs must not share the scratch table.
+KEY_TABLE = "showy-quota-key-name-" + str(os.getpid())
 PRINTED_DOLLAR = re.compile(r"\\(\$[A-Za-z_{])")
 
 
