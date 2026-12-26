@@ -867,7 +867,6 @@ fn vertical_windows<'a>(
         if let Some(index) = picked
             .iter()
             .position(|kept| kept.title.is_none() && same(kept))
-            .or_else(|| picked.iter().position(same))
             .or_else(|| {
                 // A model pool's mirror whose reset is a moment off its slot's.
                 mirrors
@@ -875,6 +874,7 @@ fn vertical_windows<'a>(
                     .position(|&mirror| mirror == Some(extra_index))
                     .filter(|&slot| present[slot].used_pct_floor() == window.used_pct_floor())
             })
+            .or_else(|| picked.iter().position(same))
         {
             let kept = &mut picked[index];
             if kept.title.is_none() {
@@ -4339,6 +4339,20 @@ mod tests {
             base_options(false),
         );
         assert_eq!(lines.len(), 2, "{lines:?}");
+    }
+
+    #[test]
+    fn vertical_names_both_slots_whose_mirrors_share_one_reset() {
+        let slots = [(40, "2099-01-03T00:00:00Z"), (40, "2099-01-03T00:00:01Z")];
+        let extras = [(40, "2099-01-03T00:00:00Z"), (40, "2099-01-03T00:00:00Z")];
+        let lines = vertical_lines(
+            weekly_pools(slots, extras).as_bytes(),
+            &RenderConfig::default(),
+            base_options(false),
+        );
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains(" 7dᴳ "), "{lines:?}");
+        assert!(lines[1].contains(" 7dᶜ "), "{lines:?}");
     }
 
     #[test]
