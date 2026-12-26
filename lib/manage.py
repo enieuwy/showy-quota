@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,9 @@ def theme_command(args):
         directory = CONFIG / "themes"
         if directory.exists():
             names.update(p.stem for p in directory.glob("*.json"))
+        # Validation needs jq; without it every theme would be skipped.
+        if shutil.which("jq") is None:
+            raise ValueError("jq is required to list themes")
         for name in sorted(names):
             try:
                 theme_data(name)
