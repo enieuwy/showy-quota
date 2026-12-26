@@ -2915,7 +2915,7 @@ fn canonical_array_bytes(payload: &[u8]) -> Result<Vec<u8>, String> {
 /// Mask a live capture for a public fixture: identity fields, e-mail addresses
 /// in any other text, and credentials in provider errors.
 fn sanitize_value(value: &mut serde_json::Value) {
-    const IDENTITY_KEYS: [&str; 14] = [
+    const IDENTITY_KEYS: [&str; 15] = [
         "email",
         "accountEmail",
         "signedInEmail",
@@ -2926,6 +2926,7 @@ fn sanitize_value(value: &mut serde_json::Value) {
         "userId",
         "user_id",
         "accountId",
+        "accountID",
         "account_id",
         "customerId",
         "teamId",
@@ -2938,8 +2939,10 @@ fn sanitize_value(value: &mut serde_json::Value) {
                     if !child.is_null() {
                         *child = serde_json::Value::String("***".into());
                     }
-                } else if key == "error" {
+                } else if key == "error" || key == "diagnostic" {
                     sanitize_error(child);
+                } else if key == "details" {
+                    sanitize_details(child);
                 } else {
                     sanitize_value(child);
                 }
@@ -2952,6 +2955,29 @@ fn sanitize_value(value: &mut serde_json::Value) {
         }
         serde_json::Value::String(text) => *text = redact_emails(text),
         _ => {}
+    }
+}
+
+/// `usage.details[].rows[]` carry workspace, team and project names. The
+/// reset-inventory row is CodexBar's own label and counts, which renderers read.
+fn sanitize_details(value: &mut serde_json::Value) {
+    sanitize_value(value);
+    let Some(sections) = value.as_array_mut() else {
+        return;
+    };
+    for row in sections
+        .iter_mut()
+        .filter_map(|section| section.get_mut("rows")?.as_array_mut())
+        .flatten()
+    {
+        if row["label"] == "Limit Reset Credits" {
+            continue;
+        }
+        for key in ["label", "value", "secondaryValue"] {
+            if let Some(text) = row.get_mut(key).filter(|text| !text.is_null()) {
+                *text = serde_json::Value::String("***".into());
+            }
+        }
     }
 }
 
@@ -4948,16 +4974,22 @@ esac"#,
             "account": "private@example.com",
             "note": "private@example.com signed out",
             "error": {"code": 1, "message": "login failed for private@example.com; token private0123456789abcdef0123"},
-            "openaiDashboard": {"signedInEmail": "private@example.com"},
+            "openaiDashboard": {"signedInEmail": "private@example.com", "accountID": "user_private"},
+            "diagnostic": "Authorization: Bearer private0123456789abcdef0123",
             "usage": {
                 "accountEmail": "private@example.com",
                 "accountOrganization": "Private Org",
                 "identity": {
                     "providerID": "codex",
                     "accountEmail": "private@example.com",
+                    "accountID": "user_private",
                     "accountOrganization": null,
                     "loginMethod": "plus"
                 },
+                "details": [{"rows": [
+                    {"label": "Workspace private-team", "value": "private project", "secondaryValue": "private key"},
+                    {"label": "Limit Reset Credits", "value": "2 available"}
+                ]}],
                 "primary": {"usedPercent": 25, "resetsAt": "2099-01-01T00:00:00Z"}
             }
         }]);
@@ -4971,6 +5003,7 @@ esac"#,
         assert!(usage["identity"]["accountOrganization"].is_null());
         assert_eq!(usage["primary"]["usedPercent"], 25);
         assert_eq!(usage["primary"]["resetsAt"], "2099-01-01T00:00:00Z");
+        assert_eq!(usage["details"][0]["rows"][1]["value"], "2 available");
     }
 
     #[test]
