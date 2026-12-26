@@ -21,7 +21,9 @@ def binding_command(key, line):
         return ["unbind-key", "-T", "prefix", key]
     # The line is tmux syntax (`\;`, `{ }`, tmux quoting), not shell words, so
     # tmux has to parse it. if-shell does that without expanding formats.
-    return ["if-shell", "-F", "1", line]
+    # tmux 3.6a and older print the line break in a { } block as `\;\;`, which
+    # parses back as an extra `;` argument. A real backslash prints doubled.
+    return ["if-shell", "-F", "1", line.replace(r" \;\; ", r" \; ")]
 
 
 def main():
