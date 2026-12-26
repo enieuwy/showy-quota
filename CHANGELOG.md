@@ -79,7 +79,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Bot in `mono3` or `dual`) no longer dims pools that share one billing cycle
   or adds a second pacing marker. `mono4` still counts its fourth lane.
 - SketchyBar ring: an errored provider whose windows are equally long (Cursor)
-  keeps the arc the live ring drew. Before, it showed the least-used window,
+  keeps the arc the live ring drew when no window filter such as
+  `session-only` applies. Before, it showed the least-used window,
   so the popup could say `last known 100%` over a used pool.
 - SketchyBar ring popup: beside a selected extra window alone, the note explains
   the countdown as the ring's, and an empty ring as an empty pool. The label
@@ -89,7 +90,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   first line and the second read a bare `7d`.
 - Vertical view: a model pool's named extra window whose reset is up to a minute
   off its slot's no longer draws as a second line. The strip and SketchyBar
-  already paired such windows.
+  already paired such windows. This needs one possible pairing: two pools that
+  share one reset can still draw four lines.
 - A reset given only as a clock time (`Resets 1:30 AM`) counts to the second
   1:30 on the night clocks go back, once the first has passed. Before, it
   jumped to the next day.
