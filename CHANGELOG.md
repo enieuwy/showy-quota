@@ -7,6 +7,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- The fetcher reads CodexBar's provider list again. The list has grown past
+  the fetcher's 64 KiB limit, so each read failed and the providers came from
+  the old cache: one enabled in CodexBar did not appear, and a disabled one
+  stayed.
 - A `codexbar serve` response in which every provider failed now counts as a
   serve failure, so the fetcher falls back to the CLI after
   `SHOWY_QUOTA_CODEXBAR_SERVE_FAILURES_BEFORE_CLI` of them. Before, it was

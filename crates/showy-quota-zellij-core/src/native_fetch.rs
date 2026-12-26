@@ -2652,7 +2652,8 @@ fn discover_provider_ids(
         "json".to_string(),
         "--pretty".to_string(),
     ];
-    let outcome = run_bounded(&argv, timeout, config.max_usage_json_bytes.min(65536))?;
+    // The inventory lists every provider that CodexBar knows, enabled or not, and grows with its releases.
+    let outcome = run_bounded(&argv, timeout, config.max_usage_json_bytes)?;
     match outcome {
         RunOutcome::Ok(0, bytes) => match parse_provider_config_payload(&bytes) {
             Ok(ids) => {
@@ -5101,6 +5102,21 @@ esac"#,
         fetch_once(&config, &guard, FetchMode::Refresh).expect("fetch");
         let order = std::fs::read_to_string(format!("{}.order", config.bin)).expect("calls");
         assert_eq!(order, "claude\ncursor\ncodex\n");
+    }
+
+    #[test]
+    fn a_provider_inventory_over_64_kib_is_read() {
+        let dir = TestDir::new();
+        let mut config = dir.config();
+        config.discovery_timeout = 5;
+        config.bin = dir.script(
+            "codexbar",
+            r#"printf '[{"provider":"codex","enabled":true},{"provider":"claude","enabled":false,"displayName":"%070000d"}]\n' 0"#,
+        );
+        ensure_cache_dir(&config).expect("cache");
+        let ids = discover_provider_ids(&config, FetchMode::Refresh, Duration::from_secs(5));
+        assert_eq!(ids, Ok(vec!["codex".to_string()]));
+        assert!(!config.discovery_failure_stamp.exists());
     }
 
     #[test]
