@@ -2189,7 +2189,7 @@ fn fetch_once_within(
                     scheduled = Some(scheduled.map_or(due, |current: Instant| current.min(due)));
                 }
                 effect => {
-                    execute_effect(
+                    if let Err(error) = execute_effect(
                         config,
                         &mut state,
                         effect,
@@ -2197,7 +2197,14 @@ fn fetch_once_within(
                         mode,
                         deadline,
                         &mut serve_restarted,
-                    )?;
+                    ) {
+                        // The budget can run out between the check above and
+                        // the one inside; keep what was already measured.
+                        if Instant::now() >= deadline && !error.starts_with("refresh lease lost") {
+                            return deadline_result(&mut state, config, mode);
+                        }
+                        return Err(error);
+                    }
                     if let Some(epoch) = measurement_epoch {
                         for provider in state.provider_states.values_mut() {
                             // The coordinator assigns this cycle's advancing time to
