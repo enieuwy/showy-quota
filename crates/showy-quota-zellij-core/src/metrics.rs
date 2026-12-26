@@ -1148,11 +1148,11 @@ fn error_raw(error: &Value) -> &Value {
 }
 
 fn is_email_local(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
+    c.is_alphanumeric() || matches!(c, '.' | '_' | '%' | '+' | '-')
 }
 
 fn is_email_domain(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '-')
+    c.is_alphanumeric() || matches!(c, '.' | '-')
 }
 
 // Character class for a credential-shaped run (base64/base64url/hex/token bodies).
@@ -1239,7 +1239,7 @@ fn match_email(chars: &[char], start: usize) -> Option<usize> {
         let domain = &chars[domain_start..end];
         if let Some(dot) = domain.iter().rposition(|&c| c == '.') {
             let tld = &domain[dot + 1..];
-            if tld.len() >= 2 && tld.iter().all(|c| c.is_ascii_alphabetic()) {
+            if tld.len() >= 2 && tld.iter().all(|c| c.is_alphabetic()) {
                 return Some(end);
             }
         }
@@ -1417,6 +1417,14 @@ mod tests {
         assert_eq!(prepared.candidates, 3);
         assert_eq!(prepared.records.len(), 1);
         assert_eq!(prepared.records[0].record.provider, "claude");
+    }
+
+    #[test]
+    fn redact_emails_covers_non_ascii_addresses() {
+        assert_eq!(
+            redact_emails("josé@example.com, user@exämple.com"),
+            "<redacted-email>, <redacted-email>"
+        );
     }
 
     #[test]
