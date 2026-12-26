@@ -2143,7 +2143,18 @@ fn fetch_once_within(
             return Err("refresh lease lost".into());
         }
         touch_heartbeat(guard);
-        for effect in state.take_effects() {
+        let mut effects = state.take_effects();
+        if mode == FetchMode::Refresh {
+            // Providers that failed before go last, so a run of hung ones
+            // cannot keep a healthy provider behind them out of the budget.
+            effects.sort_by_key(|effect| {
+                matches!(effect, Effect::FetchProvider { context, .. }
+                    if context
+                        .get("showy-quota-provider")
+                        .is_some_and(|id| provider_stamp(config, id).exists()))
+            });
+        }
+        for effect in effects {
             if Instant::now() >= deadline {
                 return deadline_result(&mut state, config, mode);
             }
@@ -5060,6 +5071,29 @@ esac"#,
             commands.next(),
             Some("config providers --format json --pretty")
         );
+    }
+
+    #[test]
+    fn refresh_calls_providers_with_a_failure_stamp_last() {
+        let dir = TestDir::new();
+        let mut config = dir.config();
+        config.bin = dir.script(
+            "codexbar",
+            r#"case "$1" in
+config) printf '%s\n' '[{"provider":"codex","enabled":true},{"provider":"claude","enabled":true},{"provider":"cursor","enabled":true}]' ;;
+usage) echo "$3" >> "$0.order"; printf '[{"provider":"%s","usage":{"primary":{"usedPercent":25}}}]\n' "$3" ;;
+*) exit 1 ;;
+esac"#,
+        );
+        ensure_cache_dir(&config).expect("cache");
+        let stamp = provider_stamp(&config, "codex");
+        std::fs::create_dir_all(&config.provider_failure_dir).expect("stamps");
+        // Out of backoff, so codex is still called, but after the healthy two.
+        std::fs::write(&stamp, "1\n").expect("old failure stamp");
+        let guard = acquire_lock(&config).expect("lease");
+        fetch_once(&config, &guard, FetchMode::Refresh).expect("fetch");
+        let order = std::fs::read_to_string(format!("{}.order", config.bin)).expect("calls");
+        assert_eq!(order, "claude\ncursor\ncodex\n");
     }
 
     #[test]

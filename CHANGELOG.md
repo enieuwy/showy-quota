@@ -21,7 +21,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the cache directory.
 - Providers that hang during the CLI fallback no longer discard the results
   already measured when the 180-second fetch limit is reached. The fetcher
-  publishes them and keeps last-known data for the rest.
+  publishes them and keeps last-known data for the rest. Providers that
+  failed before are called last, so they cannot keep a healthy one waiting.
 - A refresh, pidfile write, or `--record` that fails (a full disk, for
   example) removes its temporary file. Before, every failed refresh left
   another `.usage.<pid>.tmp` in the cache directory.
