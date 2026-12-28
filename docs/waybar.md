@@ -26,10 +26,9 @@ Waybar reads one JSON object per tick from a `return-type: json` custom module:
   vocabulary is shared with `--emit template`: `{provider}`, `{sigil}`,
   `{used}`, `{remaining}`, `{countdown}`, `{class}`, `{window}`, `{stale}`.
   Escape literal braces as `{{` and `}}`.
-- **`tooltip`** lists every window of every visible provider, then any provider
-  error message, then any CodexBar incident, then the stale and degraded-CLI
-  notes. A provider CodexBar could not read has no window to describe, so it
-  appears in the tooltip only, never in `text`.
+- **`tooltip`** lists each provider's error, positional windows, live extra
+  windows, and status, when available. Stale and degraded-CLI notes come last.
+  Providers without a usable window appear only in the tooltip.
 - **`percentage`** is the worst window's *used* percent across all providers,
   so Waybar's own `states` thresholds (`"warning": 70`, `"critical": 90`) point
   the same direction as the band.
@@ -41,7 +40,9 @@ Waybar reads one JSON object per tick from a `return-type: json` custom module:
 
 The bands come from the same thresholds as every other surface
 (`SHOWY_QUOTA_GOOD_MIN_REMAINING`, default 40; `SHOWY_QUOTA_WARN_MIN_REMAINING`,
-default 15), so a provider that is `warn` in the tmux strip is `warn` here.
+default 15). Waybar uses the worst window across all providers for the
+whole module's band and the `stale` class. The tooltip also identifies
+stale providers when the worst window is fresh.
 
 Waybar hands both the label and the tooltip to Pango as markup, so the driver
 escapes `&`, `<`, `>`, `'`, and `"` in both. It does not pass markup through: a

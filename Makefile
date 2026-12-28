@@ -117,11 +117,35 @@ install-bin: render-bin
 		printf 'linked %s -> %s\n' "$$target" "$$src"; \
 	fi; done
 
-install-copy: ## Copy runtime tree into DATA_DIR and link commands into BIN_DIR.
+# Check physical identity before removing anything, including through aliases.
+check-data-dir:
+	@data_dir="$(DATA_DIR)"; \
+	case "/$$data_dir/" in */../*) printf 'refusing DATA_DIR with ..: %s\n' "$$data_dir" >&2; exit 1 ;; esac; \
+	if [ -z "$$data_dir" ] || [ "$$data_dir" -ef / ] || \
+	   [ "$$data_dir" -ef "$(HOME)" ] || [ "$$data_dir" -ef "$(REPO)" ] || \
+	   [ "$$data_dir" -ef "$(PREFIX)" ] || [ "$$data_dir" -ef "$(BIN_DIR)" ]; then \
+		printf 'refusing unsafe DATA_DIR: %s\n' "$$data_dir" >&2; exit 1; \
+	fi
+
+.PHONY: check-data-dir
+install-copy: check-data-dir ## Copy runtime tree into DATA_DIR and link commands into BIN_DIR.
 	@set -e; \
 	if [ -e "$(DATA_DIR)" ] && [ ! -d "$(DATA_DIR)" ]; then \
 		printf 'refusing to install into %s (not a directory)\n' "$(DATA_DIR)" >&2; \
 		exit 1; \
+	fi; \
+	if [ ! -f "$(REPO)/bin/showy-quota-render" ] || [ ! -f "$(REPO)/bin/showy-quota-fetch-native" ]; then \
+		if command -v cargo >/dev/null 2>&1 || command -v rustup >/dev/null 2>&1; then \
+			$(MAKE_COMMAND) --no-print-directory render-bin; \
+		fi; \
+		for binary in "$(RENDER_BIN)" "$(FETCH_NATIVE_BIN)"; do \
+			if [ ! -f "$$binary" ] || [ ! -x "$$binary" ]; then \
+				printf 'missing executable %s; build both native binaries or install a release tarball\n' "$$binary" >&2; exit 1; \
+			fi; \
+		done; \
+		cp_native=1; \
+	else \
+		cp_native=0; \
 	fi; \
 	mkdir -p "$(DATA_DIR)" "$(BIN_DIR)"; \
 	for path in bin lib adapters share; do \
@@ -129,26 +153,11 @@ install-copy: ## Copy runtime tree into DATA_DIR and link commands into BIN_DIR.
 		cp -R "$(REPO)/$$path" "$(DATA_DIR)/$$path"; \
 	done; \
 	cp "$(REPO)/showy-quota.tmux" "$(DATA_DIR)/showy-quota.tmux"; \
-	if [ -f "$(REPO)/bin/showy-quota-render" ]; then \
-		chmod +x "$(DATA_DIR)/bin/showy-quota-render"; \
-		printf 'using prebuilt %s\n' "$(DATA_DIR)/bin/showy-quota-render"; \
-	elif command -v cargo >/dev/null 2>&1 || command -v rustup >/dev/null 2>&1; then \
-		$(MAKE_COMMAND) --no-print-directory render-bin; \
+	if [ "$$cp_native" = 1 ]; then \
 		cp "$(RENDER_BIN)" "$(DATA_DIR)/bin/showy-quota-render"; \
-		chmod +x "$(DATA_DIR)/bin/showy-quota-render"; \
-		printf 'installed built %s\n' "$(DATA_DIR)/bin/showy-quota-render"; \
-	else \
-		rm -f "$(DATA_DIR)/bin/showy-quota-render"; \
-		printf 'warning: showy-quota-render not installed; terminal strips will show "AI ?" with a hint until you run make render-bin or install a release tarball with bin/showy-quota-render\n' >&2; \
-	fi; \
-	if [ -f "$(REPO)/bin/showy-quota-fetch-native" ]; then \
-		chmod +x "$(DATA_DIR)/bin/showy-quota-fetch-native"; \
-	elif [ -x "$(FETCH_NATIVE_BIN)" ]; then \
 		cp "$(FETCH_NATIVE_BIN)" "$(DATA_DIR)/bin/showy-quota-fetch-native"; \
-	else \
-		printf 'showy-quota-fetch-native missing; build both native binaries before installation\n' >&2; exit 1; \
 	fi; \
-	for name in $(BIN_NAMES); do chmod +x "$(DATA_DIR)/bin/$$name"; done; \
+	for name in $(COPY_BIN_NAMES); do chmod +x "$(DATA_DIR)/bin/$$name"; done; \
 	printf 'copied runtime tree to %s\n' "$(DATA_DIR)"
 	@for name in $(COPY_BIN_NAMES); do \
 		src="$(DATA_DIR)/bin/$$name"; \
@@ -313,7 +322,7 @@ grant-zellij-permissions: ## Pre-grant Zellij plugin permissions (override path 
 	@ZELLIJ_PLUGINS="$(ZELLIJ_PLUGINS)" "$(REPO)/bin/showy-quota" --grant-zellij "$(PLUGIN)"
 
 install-all: install-bin install-sketchybar install-plugin install-completions ## Install shared scripts and every optional integration.
-uninstall: ## Remove symlinks and copied DATA_DIR that this Makefile created.
+uninstall: check-data-dir ## Remove symlinks and copied DATA_DIR that this Makefile created.
 	@for name in $(BIN_NAMES); do \
 		src="$(REPO)/bin/$$name"; \
 		target="$(BIN_DIR)/$$name"; \
@@ -397,16 +406,12 @@ uninstall: ## Remove symlinks and copied DATA_DIR that this Makefile created.
 			fi; \
 		fi; \
 	done
-	@data_dir="$(DATA_DIR)"; \
-	home_dir="$${HOME:-$(HOME)}"; \
-	case "$$data_dir" in ""|"/"|"/."|"$$home_dir"|"$$home_dir"/) \
-		printf 'refusing to remove unsafe DATA_DIR: %s\n' "$$data_dir" >&2; \
-		exit 1; \
-		;; \
-	esac; \
-	if [ -d "$$data_dir" ]; then \
-		rm -rf "$$data_dir"; \
-		printf 'removed %s\n' "$$data_dir"; \
+	@set -e; data_dir="$(DATA_DIR)"; \
+	if [ -f "$$data_dir/bin/showy-quota" ] && [ -f "$$data_dir/showy-quota.tmux" ]; then \
+		for path in bin lib adapters share showy-quota.tmux; do \
+			rm -rf "$$data_dir/$$path"; \
+		done; \
+		rmdir "$$data_dir" 2>/dev/null || printf 'kept %s\n' "$$data_dir"; \
 	fi
 	@if [ -f "$(PLUGIN_TARGET)" ]; then \
 		if [ "$(FORCE_PLUGIN_REMOVE)" = "1" ] || { [ -f "$(PLUGIN_WASM)" ] && cmp -s "$(PLUGIN_WASM)" "$(PLUGIN_TARGET)"; }; then \
@@ -416,7 +421,7 @@ uninstall: ## Remove symlinks and copied DATA_DIR that this Makefile created.
 		fi; \
 	fi
 
-test: $(RENDER_BIN) ## Run the smoke-test suite against fixtures (no live codexbar).
+test: render-bin ## Run the smoke-test suite against fixtures (no live codexbar).
 	@$(REPO)/test/render_test.sh
 	@python3 $(REPO)/test/management_test.py
 

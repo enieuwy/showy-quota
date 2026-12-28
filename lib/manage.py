@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Cold-path configuration and theme tools. No provider or network access."""
-import argparse
+from xml.parsers.expat import ExpatError
 import json
 import os
 from pathlib import Path
@@ -13,14 +13,14 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "showy-quota"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "showy-quota"
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\Z")
 
 
-def atomic_write(path, data):
-    # Replace the file a symlink points to, not the link: dotfile managers keep
-    # config.env as a link into their own tree.
-    path = Path(os.path.realpath(path))
+def atomic_write(path, data, *, create_only=False):
+    # Follow dotfile managers' config.env links, but never follow a new theme name.
+    if not create_only:
+        path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, temporary = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
     try:
@@ -28,7 +28,11 @@ def atomic_write(path, data):
             output.write(data)
             output.flush()
             os.fsync(output.fileno())
-        os.replace(temporary, path)
+        if create_only:
+            # Publish only if the name is still free after validation.
+            os.link(temporary, path)
+        else:
+            os.replace(temporary, path)
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
@@ -123,21 +127,25 @@ def theme_command(args):
     if not NAME.fullmatch(name):
         raise ValueError("invalid theme name")
     path = CONFIG / "themes" / (name + ".json")
-    if path.exists() or name in catalog():
+    builtins = catalog()
+    if os.path.lexists(path) or name in builtins:
         raise ValueError("theme already exists; choose a new name")
-    value = dict(catalog()["default"])
+    value = dict(builtins["default"])
     if action == "import-base16":
         text = Path(args[1]).read_text()
         try:
             scheme = json.loads(text)
-            scheme = scheme.get("palette", scheme)
+            if isinstance(scheme, dict):
+                scheme = scheme.get("palette", scheme)
+            if not isinstance(scheme, dict):
+                raise ValueError("base16 palette must be an object")
         except json.JSONDecodeError:
             scheme = {}
             for line in text.splitlines():
                 match = re.match(r'^\s*(base[0-9a-fA-F]{2}):\s*[\"\']?#?([0-9a-fA-F]{6})[\"\']?\s*(?:#.*)?$', line)
                 if match:
                     scheme[match[1]] = match[2]
-        scheme = {key.lower(): str(color).lstrip("#") for key, color in scheme.items()}
+        scheme = {key.lower(): color for key, color in scheme.items()}
         roles = {"PRIMARY_GOOD": "base0b", "PRIMARY_WARN": "base0a", "PRIMARY_BAD": "base08",
                  "PRIMARY_UNKNOWN": "base03", "BG": "base00", "SURFACE": "base01",
                  "TRACK": "base02", "ICON_TEXT": "base05", "COUNTDOWN": "base04",
@@ -145,10 +153,16 @@ def theme_command(args):
         for role, key in roles.items():
             if key not in scheme:
                 raise ValueError("base16 palette is missing " + key)
-            value["SHOWY_QUOTA_PALETTE_" + role] = scheme[key]
+            color = scheme[key]
+            if not isinstance(color, str) or not re.fullmatch(r"#?[0-9a-fA-F]{6}", color):
+                raise ValueError("invalid base16 color: " + key)
+            value["SHOWY_QUOTA_PALETTE_" + role] = color.lstrip("#")
     elif action == "import-iterm":
         with Path(args[1]).open("rb") as source:
-            scheme = plistlib.load(source)
+            try:
+                scheme = plistlib.load(source)
+            except (plistlib.InvalidFileException, ExpatError) as error:
+                raise ValueError("invalid iTerm color plist") from error
         roles = {"PRIMARY_GOOD": "Ansi 2 Color", "PRIMARY_WARN": "Ansi 3 Color",
                  "PRIMARY_BAD": "Ansi 1 Color", "PRIMARY_UNKNOWN": "Ansi 8 Color",
                  "BG": "Background Color", "SURFACE": "Ansi 0 Color", "TRACK": "Ansi 8 Color",
@@ -157,11 +171,11 @@ def theme_command(args):
         for role, key in roles.items():
             color = scheme[key]
             components = [color[channel + " Component"] for channel in ("Red", "Green", "Blue")]
-            if not all(isinstance(c, (int, float)) and 0 <= c <= 1 for c in components):
+            if not all(type(c) in (int, float) and 0 <= c <= 1 for c in components):
                 raise ValueError("iTerm color components must be in [0,1]")
             value["SHOWY_QUOTA_PALETTE_" + role] = "".join(f"{round(c * 255):02x}" for c in components)
     validate_theme(value)
-    atomic_write(path, (json.dumps(value, indent=2) + "\n").encode())
+    atomic_write(path, (json.dumps(value, indent=2) + "\n").encode(), create_only=True)
     print(path)
 
 

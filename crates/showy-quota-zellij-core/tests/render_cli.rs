@@ -277,6 +277,39 @@ fn cli_output(command: &mut Command) -> String {
     String::from_utf8(output.stdout).expect("renderer stdout utf8")
 }
 
+#[test]
+fn invalid_arguments_fail_before_reading_input() {
+    let bin = renderer_bin(&repo_root());
+    for args in [
+        &["--emit", "pick", "--provider", ", ,"][..],
+        &["--join", " ", "--emit", "prompt"],
+        &["--window", "worst"],
+        &["--min-remaining", "0"],
+        &["--pick-format", "id"],
+    ] {
+        let output = Command::new(&bin).env_clear().args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_utf8_arguments_report_a_usage_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let output = Command::new(renderer_bin(&repo_root()))
+        .env_clear()
+        .arg("--provider")
+        .arg(OsStr::from_bytes(b"\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("UTF-8"));
+}
+
 fn assert_frame_acknowledgment(body: &str) {
     let dir = TestDir::new(body);
     let input = dir.0.join("usage.json");

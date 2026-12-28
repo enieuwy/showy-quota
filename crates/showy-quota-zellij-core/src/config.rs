@@ -132,8 +132,9 @@ include!("themes_generated.rs");
 
 impl RenderConfig {
     pub fn from_env() -> Self {
-        let env: BTreeMap<String, String> = std::env::vars().collect();
-        Self::from_env_map(&env)
+        let mut config = Self::default();
+        config.apply_getter(&|name| std::env::var(name).ok());
+        config
     }
 
     pub fn from_env_map(env: &BTreeMap<String, String>) -> Self {

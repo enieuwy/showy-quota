@@ -43,7 +43,7 @@ while (($#)); do
     case "$1" in
         --json|--fixture)
             shift
-            [[ $# -gt 0 ]] || showy_quota_die "--json requires path or -"
+            [[ -n "${1:-}" ]] || showy_quota_die "--json requires path or -"
             json_input="$1"
             ;;
         --click)

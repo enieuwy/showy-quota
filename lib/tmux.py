@@ -38,8 +38,13 @@ def main():
     prefix = ["tmux"] + (["-L", args.socket] if args.socket else [])
     escapes_dollar = False
 
+    def argv(values):
+        # tmux treats even a trailing semicolon in an argv element as a
+        # command separator. Each invocation here sends just one command.
+        return prefix + [v[:-1] + r"\;" if v.endswith(";") else v for v in values]
+
     def run(*values, check=True):
-        result = subprocess.run(prefix + list(values), text=True, capture_output=True)
+        result = subprocess.run(argv(values), text=True, capture_output=True)
         if check and result.returncode:
             raise ValueError(result.stderr.strip() or "tmux command failed")
         output = result.stdout.rstrip("\n")
@@ -69,13 +74,17 @@ def main():
                 return line
         return ""
 
+    # Distinguish empty options from unset ones without starting a tmux
+    # process for every unrelated option on the server.
+    names = {line.partition(" ")[0] for line in run("show-options", "-g").splitlines()}
     options = {}
-    for line in run("show-options", "-g").splitlines():
-        key, _, _ = line.partition(" ")
-        options[key] = run("show-options", "-gqv", key)
 
     def option(name, default):
-        return options.get(name, default)
+        if name not in names:
+            return default
+        if name not in options:
+            options[name] = run("show-options", "-gqv", name)
+        return options[name]
 
     previous = json.loads(option(STATE_KEY, "{}") or "{}")
     if not isinstance(previous, dict):
@@ -115,12 +124,17 @@ def main():
     old_side = previous.get("side")
     segment = previous.get("segment", "")
     if old_side in desired and segment:
-        desired[old_side] = desired[old_side].replace(segment, "")
+        # We append one segment. An earlier identical copy belongs to the user.
+        before, _, after = desired[old_side].rpartition(segment)
+        desired[old_side] = before + after
     new_state = {}
     if side != "off" and executable:
-        # Shell quoting happens before tmux escaping; both interpreters see data.
-        command = shlex.quote(renderer).replace("#", "##")
-        new_segment = separator.replace("#", "##") + "#(" + command + ")"
+        def status_literal(text):
+            # tmux applies both strftime and format expansion to the status line.
+            return text.replace("%", "%%").replace("#", "##")
+
+        command = status_literal(shlex.quote(renderer))
+        new_segment = status_literal(separator) + "#(" + command + ")"
         desired[side] += new_segment
         new_state.update(side=side, segment=new_segment)
     for s in ("left", "right"):
@@ -181,7 +195,7 @@ def main():
         popup_command = (
             'config="${XDG_CONFIG_HOME:-$HOME/.config}/showy-quota/config.env"; '
             '[ -r "$config" ] && . "$config"; while :; do clear; '
-            '"${SHOWY_QUOTA_CODEXBAR_BIN:-codexbar}" usage; sleep ' + interval + '; done'
+            '"${SHOWY_QUOTA_CODEXBAR_BIN:-codexbar}" usage; sleep ' + str(int(interval)) + '; done'
         )
         bind = ["bind-key", "-T", "prefix", popup_key, "display-popup", "-E",
                 "-h", dimensions["height"],
@@ -194,7 +208,7 @@ def main():
     report = {"renderer": renderer, "executable": executable, "position": side,
               "statusLength": int(length), "separator": separator, "popupKey": popup_option,
               "managed": previous, "status": status, "desiredStatus": desired,
-              "duplicateSegments": max(0, duplicates - 1), "commands": [prefix + c for c in commands],
+              "duplicateSegments": max(0, duplicates - 1), "commands": [argv(c) for c in commands],
               "repair": shlex.join([str(ROOT / "bin/showy-quota"), "tmux", "sync"] + (["--socket", args.socket] if args.socket else [])),
               "applied": apply}
     if report["applied"]:

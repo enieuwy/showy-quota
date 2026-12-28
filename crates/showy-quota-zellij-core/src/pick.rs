@@ -2,7 +2,7 @@
 use serde::Serialize;
 
 use crate::config::RenderConfig;
-use crate::metrics::{provider_metrics, WindowMetric};
+use crate::metrics::{provider_metrics_presented, WindowMetric, DEFAULT_PACE_WIDTH};
 use crate::render::RenderError;
 
 #[derive(Debug, Clone, Copy)]
@@ -29,7 +29,9 @@ pub fn emit_pick(
     now_epoch: i64,
     options: PickOptions<'_>,
 ) -> Result<Option<String>, RenderError> {
-    let metrics = provider_metrics(payload, config, now_epoch)?;
+    // As in state, a wholly malformed array is not a valid empty inventory.
+    let metrics =
+        provider_metrics_presented(payload, config, now_epoch, DEFAULT_PACE_WIDTH)?.metrics;
     let mut best: Option<PickResult<'_>> = None;
     for metric in &metrics {
         if !options.provider_filter.is_empty()
@@ -93,6 +95,28 @@ fn pick_result<'a>(provider: &'a str, name: &'static str, window: &WindowMetric)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_invalid_cache_from_empty_and_partial_inventories() {
+        let config = RenderConfig::default();
+        let pick = |payload: &[u8]| {
+            emit_pick(
+                payload,
+                &config,
+                0,
+                PickOptions {
+                    provider_filter: &[],
+                    window: "worst",
+                    min_remaining: 0,
+                    json: false,
+                },
+            )
+        };
+        assert!(matches!(pick(b"[null]"), Err(RenderError::InvalidPayload)));
+        assert_eq!(pick(b"[]").unwrap(), None);
+        let mixed = br#"[null,{"provider":"codex","usage":{"primary":{"usedPercent":20}}}]"#;
+        assert_eq!(pick(mixed).unwrap().as_deref(), Some("codex"));
+    }
 
     #[test]
     fn picks_highest_floor_uses_worst_window_and_skips_errors() {

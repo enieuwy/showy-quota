@@ -58,6 +58,34 @@ class ManagementTests(unittest.TestCase):
         self.assertNotIn(b"SHOWY_QUOTA_REFRESH_SECONDS=", self.config.read_bytes())
         self.assertEqual(self.command("config", "get", "REFRESH_SECONDS").stdout, "120\n")
 
+    def test_empty_xdg_config_home_uses_home_for_reads_and_writes(self):
+        self.env["XDG_CONFIG_HOME"] = ""
+        subprocess.run([str(CLI), "config", "set", "REFRESH_SECONDS", "60"],
+                       env=self.env, cwd=self.directory, check=True)
+        self.assertEqual(self.command("config", "get", "REFRESH_SECONDS").stdout, "60\n")
+        self.assertFalse((self.directory / "showy-quota/config.env").exists())
+
+    def test_new_theme_does_not_follow_dangling_link(self):
+        theme = self.config.parent / "themes/linked.json"
+        theme.parent.mkdir(parents=True)
+        target = self.directory / "missing.json"
+        theme.symlink_to(target)
+        self.command("theme", "new", "linked", success=False)
+        self.assertTrue(theme.is_symlink())
+        self.assertFalse(target.exists())
+
+    def test_invalid_palettes_fail_without_creating_themes(self):
+        source = self.directory / "palette"
+        palette = {f"base{i:02X}": "abcdef" for i in range(16)}
+        for data in ([], {"palette": None}, dict(palette, base00=123456), dict(palette, base00="##abcdef")):
+            source.write_text(json.dumps(data))
+            result = self.command("theme", "import-base16", str(source), "bad", success=False)
+            self.assertNotIn("Traceback", result.stderr)
+        source.write_text("not a plist")
+        result = self.command("theme", "import-iterm", str(source), "bad", success=False)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertFalse((self.config.parent / "themes/bad.json").exists())
+
     def test_config_preserves_export_for_child_processes(self):
         self.config.parent.mkdir(parents=True)
         self.config.write_text("export SHOWY_QUOTA_REFRESH_SECONDS=90\n")
@@ -112,6 +140,10 @@ class ManagementTests(unittest.TestCase):
         self.command("theme", "import-iterm", str(source), "iterm-fixture")
         value = json.loads(self.command("theme", "show", "iterm-fixture").stdout)
         self.assertEqual(value["SHOWY_QUOTA_PALETTE_PRIMARY_GOOD"], "ff8000")
+        palette["Ansi 2 Color"]["Red Component"] = True
+        source.write_bytes(plistlib.dumps(palette))
+        self.command("theme", "import-iterm", str(source), "boolean", success=False)
+        self.assertFalse((self.config.parent / "themes/boolean.json").exists())
 
     def test_terminal_doctor_does_not_claim_font_detection(self):
         self.env.update(TERM_PROGRAM="WezTerm", ALACRITTY_WINDOW_ID="fixture")

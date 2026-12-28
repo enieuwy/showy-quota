@@ -258,7 +258,6 @@ fn tooltip(
     for metric in metrics {
         if let Some(error) = metric.error.as_ref() {
             lines.push(format!("{} {}", metric.provider, error.message));
-            continue;
         }
         for (name, window) in [
             ("primary", metric.windows.primary.as_ref()),
@@ -309,7 +308,9 @@ fn tooltip(
         lines.push(format!("{} cached data is stale", config.stale_glyph));
     } else {
         for provider in options.stale_providers {
-            lines.push(format!("{} {} data is stale", config.stale_glyph, provider));
+            if metrics.iter().any(|metric| &metric.provider == provider) {
+                lines.push(format!("{} {} data is stale", config.stale_glyph, provider));
+            }
         }
     }
     if options.degraded_cli {
@@ -457,6 +458,21 @@ mod tests {
         let tooltip = object["tooltip"].as_str().expect("tooltip");
         assert!(tooltip.contains("codex data is stale"), "{tooltip}");
         assert!(!tooltip.contains("claude data is stale"), "{tooltip}");
+    }
+
+    #[test]
+    fn waybar_tooltip_keeps_incidents_on_errors_and_omits_hidden_stale_providers() {
+        let mut config = config();
+        config.providers_exclude = vec![String::from("claude")];
+        let payload = br#"[
+            {"provider":"codex","error":"auth expired","status":{"indicator":"major","url":"https://status.example.com"}},
+            {"provider":"claude","usage":{"primary":{"usedPercent":10}}}
+        ]"#;
+        let object = waybar(payload, &config, options(&[String::from("claude")]));
+        let tooltip = object["tooltip"].as_str().expect("tooltip");
+        assert!(tooltip.contains("auth expired"), "{tooltip}");
+        assert!(tooltip.contains("codex status: major"), "{tooltip}");
+        assert!(!tooltip.contains("claude"), "{tooltip}");
     }
 
     #[test]

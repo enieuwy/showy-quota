@@ -28,14 +28,14 @@ Polybar reads one line per tick from a `custom/script` module:
   written.
 - The whole line is wrapped in one `%{A1:…:}` left-click action when there is
   an action to run.
-- `AI ?` with no markup means no provider had a renderable window.
+- `AI ?` means no provider produced text. The click action still applies.
 - A provider CodexBar could not read has no window to describe, so it is left
   out of the line rather than shown as an empty chunk. `showy-quota-state
   --explain` says why each provider is shown or hidden, and
   `showy-quota-render --emit metrics --from-cache` carries the error message.
 
-Colors come from the same palette the terminal strips use, so a provider that
-is green in tmux is green here:
+Polybar uses the terminal palette but assigns one color per provider
+based on its worst window, including live extra windows:
 
 | State | Color |
 |---|---|

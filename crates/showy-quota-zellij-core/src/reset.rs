@@ -167,7 +167,7 @@ pub(crate) fn parse_description_epoch(
     }
 
     let clock = parse_time_12h(desc)?;
-    let today = now.to_offset(local_offset).date();
+    let today = now.checked_to_offset(local_offset)?.date();
     let mut local = PrimitiveDateTime::new(today, clock);
     let mut epoch =
         assume_local(local, now_epoch, reset_description_offset_minutes)?.unix_timestamp();
@@ -243,6 +243,12 @@ mod tests {
             reset_clock("2099-01-01T00:12:00Z", 0, Some(14 * 60)),
             Some("14:12".to_string())
         );
+    }
+
+    #[test]
+    fn clock_only_reset_requires_a_representable_local_date() {
+        let now = parse_offset_datetime("9999-12-31T23:59:59Z").unwrap();
+        assert_eq!(reset_epoch("Resets 1:00 PM", now, Some(14 * 60)), None);
     }
 
     #[test]

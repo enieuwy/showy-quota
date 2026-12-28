@@ -36,7 +36,7 @@ bin/showy-quota-fetch     ←  shared cache envelope + flock + last-known-good
 - **Pacing & thresholds:** Renders proportional pacing markers where the surface supports them and color-codes usage (good/warn/bad) based on configurable remaining-quota and time thresholds.
 - **Themeable:** Ships with Catppuccin, Nord, Dracula, Tokyo Night, and others.
 - **Low overhead:** Host bars share one cached fetcher; Zellij can use a single WASM artifact.
-- **Ring mode (SketchyBar, optional):** One ring per model family with the provider logo inside, stacked bars for shorter windows, and a hover popup per provider. Rows stay the default; ring mode needs the [SketchyBar fork](https://github.com/enieuwy/SketchyBar) (see [SketchyBar wiring](#sketchybar-wiring)).
+- **Ring mode (SketchyBar, optional):** One ring per model family with the provider logo inside and stacked bars for shorter windows. Left-click a ring for details, or enable hover popups. Rows stay the default; ring mode needs the [SketchyBar fork](https://github.com/enieuwy/SketchyBar) (see [SketchyBar wiring](#sketchybar-wiring)).
 
 ### Surfaces
 
@@ -150,7 +150,7 @@ currently fetching usage data; later provider adds/removals land on the next
 plugin tick without another reload.
 
 Set `SHOWY_QUOTA_SKETCHYBAR_BODY=ring` for one ring per model family instead
-of rows, with click popups per window (see
+of rows. By default, left-click a ring to see its windows and right-click for the normal click action (see
 [`docs/sketchybar.md`](docs/sketchybar.md) "Strip body: rows or ring"). Ring
 mode needs the SketchyBar fork
 [github.com/enieuwy/SketchyBar](https://github.com/enieuwy/SketchyBar) — the
@@ -168,7 +168,7 @@ plugin falls back to rows.
   <img src="docs/images/ring-popup.png" alt="showy-quota ring hover popup for Command Code: a mini gauge, % left, window, length, pace and reset per window" width="298">
 </p>
 
-<p align="center"><sub>Ring mode: the strip, and the popup when you point at a provider</sub></p>
+<p align="center"><sub>Ring mode: the strip and a popup with details for each window</sub></p>
 
 <p align="center">
   <img src="docs/images/ring-variants.png" alt="Ring variants: the SketchyBar fork's ring strip with a Claude popup, and the Tern mobile app on an iPhone with ring tiles and Claude's details open" width="960">
@@ -280,8 +280,9 @@ provider:
   splits the provider into one standalone `dual` per pool (`AGᴳ` for Gemini,
   `AGᶜ` for Claude+GPT), each from `extraRateWindows` and rendered by the
   normal half-block `dual` path. Half-blocks render in every terminal (unlike
-  `mono4`). `auto` engages the split when a provider's extras carry all its
-  positional slots; a single pool stays one plain `dual` (Antigravity via OAuth
+  `mono4`). `auto` requires more live extra windows than present positional
+  slots. The extras must also cover every present slot.
+  A single pool stays one plain `dual` (Antigravity via OAuth
   reports only Gemini). Force the split per provider with
   `SHOWY_QUOTA_PROVIDER_MODES=<provider>=dual2`. <img src="docs/images/dual2-terminal.png" alt="dual2 terminal rendering layout" width="438">
   

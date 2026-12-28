@@ -402,12 +402,16 @@ impl ZellijPlugin for State {
                 self.retried_base_permissions = true;
                 self.optional_permissions = false;
                 self.broker.enabled = false;
+                let permissions = self.base_permissions();
+                if permissions.is_empty() {
+                    return false;
+                }
                 self.coordinator
                     .update(core::Event::PermissionRequestResult(
                         core::PermissionStatus::Denied,
                     ));
                 #[cfg(target_arch = "wasm32")]
-                request_permission(&self.base_permissions());
+                request_permission(&permissions);
             }
             Event::PermissionRequestResult(PermissionStatus::Granted) => {
                 if self.fixture_mode {
@@ -799,6 +803,23 @@ mod tests {
         assert_ne!(state.coordinator.last_output, before);
         assert_ne!(state.coordinator.last_success_seconds, previous_success);
         assert_eq!(state.broker.sequence, 1);
+    }
+
+    #[test]
+    fn denied_optional_pipes_preserve_inline_fixture() {
+        let mut state = State::default();
+        state.load(BTreeMap::from([
+            ("fixture_json".into(), String::from_utf8(payload()).unwrap()),
+            ("control_pipe_name".into(), "control".into()),
+        ]));
+        let output = state.coordinator.last_output.clone();
+
+        state.update(Event::PermissionRequestResult(PermissionStatus::Denied));
+
+        assert!(!state.optional_permissions);
+        assert!(state.coordinator.permissions_granted);
+        assert_eq!(state.coordinator.last_output, output);
+        assert!(state.coordinator.last_error_class.is_none());
     }
 
     #[test]

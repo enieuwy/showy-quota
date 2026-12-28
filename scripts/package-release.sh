@@ -59,10 +59,10 @@ OUT_DIR="$(cd -- "${OUT_DIR}" && pwd -P)"
 
 archive_root="showy-quota-${VERSION}"
 artifact="showy-quota-${VERSION}-${TARGET}.tar.gz"
-work_dir="${OUT_DIR}/.package-${TARGET}"
+work_dir="$(mktemp -d "${OUT_DIR}/.package-${TARGET}.XXXXXX")"
+trap 'rm -rf "${work_dir}"' EXIT
 stage_root="${work_dir}/${archive_root}"
 
-rm -rf "${work_dir}"
 mkdir -p "${stage_root}"
 
 for path in bin lib adapters share; do
@@ -76,14 +76,9 @@ cp "${RENDER_BIN}" "${stage_root}/bin/showy-quota-render"
 cp "${FETCH_NATIVE_BIN}" "${stage_root}/bin/showy-quota-fetch-native"
 chmod +x "${stage_root}"/bin/showy-quota* "${stage_root}/bin/showy-quota-render"
 
-rm -f "${OUT_DIR}/${artifact}" "${OUT_DIR}/${artifact}.sha256"
 (
     cd -- "${work_dir}"
-    tar -czf "${OUT_DIR}/${artifact}" "${archive_root}"
-)
-
-(
-    cd -- "${OUT_DIR}"
+    tar -czf "${artifact}" "${archive_root}"
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "${artifact}" > "${artifact}.sha256"
     else
@@ -91,6 +86,6 @@ rm -f "${OUT_DIR}/${artifact}" "${OUT_DIR}/${artifact}.sha256"
     fi
 )
 
-rm -rf "${work_dir}"
+mv -f "${work_dir}/${artifact}" "${work_dir}/${artifact}.sha256" "${OUT_DIR}/"
 printf '%s\n' "${OUT_DIR}/${artifact}"
 printf '%s\n' "${OUT_DIR}/${artifact}.sha256"

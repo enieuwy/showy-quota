@@ -1335,7 +1335,7 @@
         "operator": ":=",
         "default": "10"
       },
-      "min": 0,
+      "min": 1,
       "example": "10"
     },
     {
@@ -1351,7 +1351,7 @@
         "operator": ":=",
         "default": "20"
       },
-      "min": 0,
+      "min": 1,
       "example": "20"
     },
     {

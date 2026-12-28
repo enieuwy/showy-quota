@@ -202,7 +202,7 @@ systemd-run --user --on-active="${delay}s" --unit=quota-job \
 This avoids a minute-by-minute quota check:
 
 ```cron
-0 8 * * * /bin/sh -c 'd=$(showy-quota next-reset --provider codex) || exit 0; printf "%s\n" "showy-quota run --provider codex -- ./quota-heavy-job" | at now + "$(( (d + 59) / 60 ))" minutes'
+0 8 * * * /bin/sh -c 'd=$(showy-quota next-reset --provider codex) || exit 0; echo "showy-quota run --provider codex -- ./quota-heavy-job" | at now + "$(( (d + 59) / 60 ))" minutes'
 ```
 
 ## `showy-quota pick`

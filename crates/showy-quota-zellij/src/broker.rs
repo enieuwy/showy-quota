@@ -29,17 +29,13 @@ impl Broker {
             return;
         }
         self.peers.insert(sender, now);
+        // A lower-id follower may already follow us. Yield only to an owner.
         if owner && self.leader.is_none_or(|leader| sender <= leader) {
             if self.leader != Some(sender) {
                 self.received_sequence = 0;
             }
             self.leader = Some(sender);
             self.last_seen = Some(now);
-        }
-        if self.is_owner() && sender < self.id {
-            self.leader = Some(sender);
-            self.last_seen = Some(now);
-            self.received_sequence = 0;
         }
     }
 
@@ -133,6 +129,21 @@ mod tests {
         assert_eq!(tabs[1..].iter().filter(|tab| tab.is_owner()).count(), 1);
         assert!(tabs[1].is_owner());
     }
+    #[test]
+    fn late_lower_follower_does_not_displace_the_active_owner() {
+        let mut owner = Broker::default();
+        owner.start(20, "same".into(), 0.0);
+        assert!(owner.tick(1.0));
+        let mut follower = Broker::default();
+        follower.start(10, "same".into(), 1.0);
+        follower.observe(20, 1.1, true);
+        owner.observe(10, 1.2, false);
+
+        assert!(owner.tick(2.0));
+        assert!(!follower.tick(2.0));
+        assert_eq!(follower.leader, Some(20));
+    }
+
     #[test]
     fn late_lower_owner_stops_duplicate_collection() {
         let mut broker = Broker::default();

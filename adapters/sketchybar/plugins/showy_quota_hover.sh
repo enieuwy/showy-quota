@@ -100,8 +100,10 @@ claim_hover_state() {
 # permits recovery. Never expire a live handler while it talks to the daemon.
 acquire_popup_lock() {
     popup_lock="${TMPDIR:-/tmp}/showy-quota-popup.lock"
-    local owner mtime lock_now
+    local owner mtime lock_now attempts=0
     while ! mkdir "${popup_lock}" 2>/dev/null; do
+        # Do not accumulate handlers behind a stuck daemon or unwritable TMPDIR.
+        (( ++attempts <= 100 )) || return 1
         owner=$(cat "${popup_lock}/owner.pid" 2>/dev/null) || owner=""
         if [[ "${owner}" =~ ^[0-9]+$ ]] && ! kill -0 "${owner}" 2>/dev/null; then
             rm -f -- "${popup_lock}/owner.pid" 2>/dev/null
@@ -120,8 +122,27 @@ acquire_popup_lock() {
         rmdir "${popup_lock}" 2>/dev/null
         return 1
     }
-    trap 'rm -f -- "${popup_lock}/owner.pid"; rmdir "${popup_lock}" 2>/dev/null' EXIT
+    trap release_popup_lock EXIT
     trap 'exit 0' HUP INT TERM
+}
+
+release_popup_lock() {
+    trap - EXIT
+    rm -f -- "${popup_lock}/owner.pid"
+    rmdir "${popup_lock}" 2>/dev/null
+}
+
+# Serialize the read/compare/rename, but let newer events cancel the dwell.
+# Hold the lock again from the final state check through the daemon send.
+hover_after_dwell() {
+    local word="$1" delay="$2" drawing="$3"
+    acquire_popup_lock || return 0
+    claim_hover_state "${word}" "$$" || return 0
+    release_popup_lock
+    sleep "${delay}"
+    acquire_popup_lock || return 0
+    [[ $(cat "${state}" 2>/dev/null) == "${claimed}" ]] || return 0
+    "${SB}" --set "${parent}" "popup.drawing=${drawing}" >/dev/null 2>&1
 }
 
 # Clicks and the global closer share one event stream across all units.
@@ -133,8 +154,8 @@ if [[ "${parent}" == "--close-all" || "${SENDER:-}" == "mouse.clicked" ]]; then
     if [[ "${parent}" == "--close-all" ]]; then
         claim_hover_state "out" "$$" || exit 0
         [[ -e "${open_file}" ]] || exit 0
-        rm -f -- "${open_file}" 2>/dev/null
-        "${SB}" --set "${RING_POPUPS}" popup.drawing=off >/dev/null 2>&1
+        "${SB}" --set "${RING_POPUPS}" popup.drawing=off >/dev/null 2>&1 \
+            && rm -f -- "${open_file}" 2>/dev/null
         exit 0
     fi
     [[ "${BUTTON:-left}" == "left" ]] || exit 0
@@ -147,24 +168,18 @@ case "${SENDER:-}" in
         # left click toggles the popup.
         [[ "${BUTTON:-left}" == "left" ]] || exit 0
         if [[ "$(cat "${open_file}" 2>/dev/null)" == "${parent}" ]]; then
-            rm -f -- "${open_file}" 2>/dev/null
-            "${SB}" --set "${parent}" popup.drawing=off >/dev/null 2>&1
+            "${SB}" --set "${parent}" popup.drawing=off >/dev/null 2>&1 \
+                && rm -f -- "${open_file}" 2>/dev/null
         else
-            printf '%s' "${parent}" > "${open_file}" 2>/dev/null
             "${SB}" --set "${RING_POPUPS}" popup.drawing=off \
-                --set "${parent}" popup.drawing=on >/dev/null 2>&1
+                --set "${parent}" popup.drawing=on >/dev/null 2>&1 \
+                && printf '%s' "${parent}" > "${open_file}" 2>/dev/null
         fi
         ;;
     mouse.entered)
-        claim_hover_state "in" "$$" || exit 0
-        sleep "${HOVER_DWELL_SECONDS}"
-        [[ $(cat "${state}" 2>/dev/null) == "${claimed}" ]] \
-            && "${SB}" --set "${parent}" popup.drawing=on >/dev/null 2>&1
+        hover_after_dwell in "${HOVER_DWELL_SECONDS}" on
         ;;
     mouse.exited | mouse.exited.global)
-        claim_hover_state "out" "$$" || exit 0
-        sleep 0.35
-        [[ $(cat "${state}" 2>/dev/null) == "${claimed}" ]] \
-            && "${SB}" --set "${parent}" popup.drawing=off >/dev/null 2>&1
+        hover_after_dwell out 0.35 off
         ;;
 esac

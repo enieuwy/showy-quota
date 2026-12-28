@@ -9,7 +9,6 @@
 set -euo pipefail
 
 child=""
-trap 'kill "${child:-}" 2>/dev/null; wait "${child:-}" 2>/dev/null; exit' INT TERM EXIT
 
 SCRIPT_PATH="${BASH_SOURCE[0]}"
 while [[ -L "${SCRIPT_PATH}" ]]; do
@@ -31,12 +30,10 @@ export SHOWY_QUOTA_FORCE_COLOR=1
 showy_quota_have "${SHOWY_QUOTA_ZELLIJ_BIN}" || showy_quota_die "zellij is required for pipe mode: ${SHOWY_QUOTA_ZELLIJ_BIN}"
 
 interval="${SHOWY_QUOTA_ZELLIJ_PIPE_INTERVAL}"
-[[ "${interval}" =~ ^[0-9]+([.][0-9]+)?$ ]] || interval=10
 widget="${SHOWY_QUOTA_ZELLIJ_WIDGET}"
 pipe_name="${SHOWY_QUOTA_ZELLIJ_PIPE_NAME}"
 plugin="${SHOWY_QUOTA_ZELLIJ_PLUGIN}"
 pipe_timeout_tenths="${SHOWY_QUOTA_ZELLIJ_PIPE_TIMEOUT_TENTHS}"
-[[ "${pipe_timeout_tenths}" =~ ^[0-9]+$ ]] || pipe_timeout_tenths=20
 zellij_args=()
 if [[ -n "${ZELLIJ_SESSION_NAME:-}" ]]; then
     zellij_args+=(--session "${ZELLIJ_SESSION_NAME}")
@@ -56,6 +53,10 @@ reap_timed_out_pipe() {
     done
     wait "${child}" >/dev/null 2>&1 || true
 }
+
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'if [[ -n "${child}" ]]; then reap_timed_out_pipe "${child}"; fi' EXIT
 
 ansi_suffix_complete() {
     local suffix="$1" esc=$'\033' csi_re=$'^\033\\[[0-?]*[ -/]*[@-~]'

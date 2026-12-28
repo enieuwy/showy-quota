@@ -1621,7 +1621,7 @@ fn owned_serve_pid(config: &Config) -> Option<u32> {
         }
     }
     let actual_start = pid_start_epoch(pid)?;
-    if (actual_start - recorded_start).abs() > 2 {
+    if actual_start.abs_diff(recorded_start) > 2 {
         return None;
     }
     let command = pid_command(pid)?;
@@ -1729,6 +1729,9 @@ fn agent(connect: Duration, read: Duration) -> ureq::Agent {
 }
 
 fn http_get(url: &str, timeout: Duration, max_bytes: usize) -> Result<(u16, Vec<u8>), String> {
+    if timeout.is_zero() {
+        return Err("fetch deadline exceeded".into());
+    }
     let base = url
         .strip_suffix(HEALTH_PATH)
         .or_else(|| url.strip_suffix(USAGE_PATH))
@@ -1760,10 +1763,14 @@ fn http_get(url: &str, timeout: Duration, max_bytes: usize) -> Result<(u16, Vec<
 }
 
 fn serve_health(config: &Config) -> Option<(u16, Vec<u8>)> {
+    serve_health_within(config, config.health_timeout)
+}
+
+fn serve_health_within(config: &Config, budget: Duration) -> Option<(u16, Vec<u8>)> {
     let base = normalized_loopback_base(&config.serve_url)?;
     http_get(
         &format!("{base}{HEALTH_PATH}"),
-        config.health_timeout,
+        config.health_timeout.min(budget),
         config.max_usage_json_bytes,
     )
     .ok()
@@ -1877,7 +1884,10 @@ fn backoff_remaining(stamp: &Path, backoff: u64) -> u64 {
 
 fn record_serve_failure(config: &Config) {
     write_epoch_file(&config.serve_failure_stamp, now_epoch());
-    let count = read_epoch_file(&config.serve_failure_count_file).unwrap_or(0) + 1;
+    let count = read_epoch_file(&config.serve_failure_count_file)
+        .unwrap_or(0)
+        .max(0)
+        .saturating_add(1);
     write_epoch_file(&config.serve_failure_count_file, count);
 }
 
@@ -2342,14 +2352,16 @@ fn execute_effect(
                 && !*serve_restarted
                 && config.manage_serve
                 && owned_serve_pid(config).is_some()
+                && Instant::now() < deadline
                 && stop_owned_serve(config)?
             {
                 *serve_restarted = true;
-                if let Some(pane) = start_managed_serve(config, remaining)? {
+                if let Some(pane) = start_managed_serve(config, deadline)? {
                     state.managed_serve_pane = Some(pane);
+                    let left = deadline.saturating_duration_since(Instant::now());
                     response = http_get(
                         &url,
-                        config.usage_timeout.min(remaining),
+                        config.usage_timeout.min(left),
                         config.max_usage_json_bytes,
                     );
                 }
@@ -2364,14 +2376,16 @@ fn execute_effect(
             Ok(())
         }
         Effect::StartServe { command, context } => {
-            let mut pane = start_managed_serve(config, remaining).unwrap_or(None);
+            let mut pane = start_managed_serve(config, deadline).unwrap_or(None);
+            let left = deadline.saturating_duration_since(Instant::now());
             if pane.is_some()
-                && !health_ok(config)
                 && !*serve_restarted
+                && !matches!(serve_health_within(config, left), Some((200, _)))
+                && Instant::now() < deadline
                 && stop_owned_serve(config)?
             {
                 *serve_restarted = true;
-                pane = start_managed_serve(config, remaining).unwrap_or(None);
+                pane = start_managed_serve(config, deadline).unwrap_or(None);
             }
             let _ = command;
             state.update(Event::ManagedServeStarted(pane, context));
@@ -2470,9 +2484,9 @@ fn execute_effect(
 
 fn start_managed_serve(
     config: &Config,
-    budget: Duration,
+    fetch_deadline: Instant,
 ) -> Result<Option<coordinator::PaneId>, String> {
-    if !config.manage_serve {
+    if !config.manage_serve || Instant::now() >= fetch_deadline {
         return Ok(None);
     }
     if normalized_loopback_base(&config.serve_url).is_none() {
@@ -2515,7 +2529,7 @@ fn start_managed_serve(
         return Err(error);
     }
     let waits = config.serve_start_wait_tenths.clamp(1, 300);
-    let deadline = Instant::now() + Duration::from_millis(waits * 100).min(budget);
+    let deadline = fetch_deadline.min(Instant::now() + Duration::from_millis(waits * 100));
     let base = normalized_loopback_base(&config.serve_url).ok_or("serve URL disabled")?;
     while Instant::now() < deadline {
         match child.try_wait() {
@@ -2554,7 +2568,15 @@ fn start_managed_serve(
             Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
         );
     }
-    if owned_serve_pid(config) == Some(pid) && !health_ok(config) {
+    if owned_serve_pid(config) == Some(pid)
+        && !matches!(
+            serve_health_within(
+                config,
+                fetch_deadline.saturating_duration_since(Instant::now())
+            ),
+            Some((200, _))
+        )
+    {
         return Ok(Some(coordinator::PaneId::Terminal(pid)));
     }
     kill_child(&mut child);
@@ -2617,7 +2639,7 @@ fn restart_owned_serve(config: &Config) -> Result<(), String> {
     if health_ok(config) {
         return Err("another serve owns the configured port; refusing to restart it".into());
     }
-    let replacement = start_managed_serve(config, Duration::from_secs(30))?;
+    let replacement = start_managed_serve(config, Instant::now() + Duration::from_secs(30))?;
     if let Some(coordinator::PaneId::Terminal(pid)) = replacement {
         if previous != Some(pid)
             && owned_serve_pid(config) == Some(pid)
@@ -2653,29 +2675,20 @@ fn discover_provider_ids(
         "--pretty".to_string(),
     ];
     // The inventory lists every provider that CodexBar knows, enabled or not, and grows with its releases.
-    let outcome = run_bounded(&argv, timeout, config.max_usage_json_bytes)?;
-    match outcome {
-        RunOutcome::Ok(0, bytes) => match parse_provider_config_payload(&bytes) {
-            Ok(ids) => {
-                if mode == FetchMode::Refresh {
-                    let _ = std::fs::remove_file(&config.discovery_failure_stamp);
-                }
-                Ok(ids)
-            }
-            Err(_) => {
-                if mode == FetchMode::Refresh {
-                    write_epoch_file(&config.discovery_failure_stamp, now_epoch());
-                }
-                Err("invalid provider inventory".into())
-            }
-        },
-        _ => {
-            if mode == FetchMode::Refresh {
-                write_epoch_file(&config.discovery_failure_stamp, now_epoch());
-            }
-            Err("discovery failed".into())
+    let result = match run_bounded(&argv, timeout, config.max_usage_json_bytes) {
+        Ok(RunOutcome::Ok(0, bytes)) => parse_provider_config_payload(&bytes)
+            .map_err(|_| "invalid provider inventory".to_string()),
+        Ok(_) => Err("discovery failed".into()),
+        Err(error) => Err(error),
+    };
+    if mode == FetchMode::Refresh {
+        if result.is_ok() {
+            let _ = std::fs::remove_file(&config.discovery_failure_stamp);
+        } else {
+            write_epoch_file(&config.discovery_failure_stamp, now_epoch());
         }
     }
+    result
 }
 
 fn provider_config_json(ids: &[String]) -> Vec<u8> {
@@ -2748,10 +2761,7 @@ fn validate_provider_payload(
     max_bytes: usize,
 ) -> Result<(), String> {
     let records = validated_array(payload, max_bytes)?;
-    if records
-        .iter()
-        .any(|record| record["provider"].as_str() != Some(provider))
-    {
+    if !matches!(records.as_slice(), [record] if record["provider"].as_str() == Some(provider)) {
         return Err("mismatched provider payload".into());
     }
     // Keep the validated array transport intact. The coordinator extracts its record.
@@ -3378,6 +3388,21 @@ mod tests {
     }
 
     #[test]
+    fn discovery_spawn_failure_backs_off_refresh_but_not_recording() {
+        let dir = TestDir::new();
+        let mut config = dir.config();
+        config.bin = dir.0.join("missing").to_string_lossy().into_owned();
+        let timeout = Duration::from_secs(1);
+        assert!(discover_provider_ids(&config, FetchMode::Record, timeout).is_err());
+        assert!(!config.discovery_failure_stamp.exists());
+        assert!(discover_provider_ids(&config, FetchMode::Refresh, timeout).is_err());
+        assert_eq!(
+            discover_provider_ids(&config, FetchMode::Refresh, timeout).unwrap_err(),
+            "discovery in backoff"
+        );
+    }
+
+    #[test]
     fn provider_failure_stamps_keep_exit_reason_and_forced_refresh_bypasses_backoff() {
         let dir = TestDir::new();
         let mut config = dir.config();
@@ -3850,7 +3875,7 @@ LoopbackHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
         }
 
         fn managed_start(&self) -> u32 {
-            match start_managed_serve(&self.config, Duration::from_secs(5))
+            match start_managed_serve(&self.config, Instant::now() + Duration::from_secs(5))
                 .expect("managed startup")
             {
                 Some(coordinator::PaneId::Terminal(pid)) => pid,
@@ -4673,6 +4698,7 @@ esac"#);
         let payload = br#"[{"provider":"codex","usage":{"primary":{"usedPercent":25}}}]"#;
         validate_provider_payload(payload, "codex", MAX_USAGE_JSON_BYTES).expect("provider array");
         for invalid in [
+            &b"[]"[..],
             &br#"{"provider":"codex"}"#[..],
             &br#"[{"provider":"claude"}]"#[..],
             &br#"[{"provider":"codex"},{"provider":"codex"}]"#[..],

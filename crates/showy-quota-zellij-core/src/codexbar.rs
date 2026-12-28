@@ -297,16 +297,14 @@ impl UsageWindow {
         if self.window_minutes() != other.window_minutes() {
             return false;
         }
-        let epoch = |window: &UsageWindow| {
-            window
-                .resets_at
-                .as_deref()
-                .and_then(crate::reset::parse_offset_datetime)
-        };
-        match (epoch(self), epoch(other)) {
+        match (self.reset_instant(), other.reset_instant()) {
             (Some(a), Some(b)) => a.abs_diff(b) <= 60,
             _ => self.reset_value() == other.reset_value(),
         }
+    }
+
+    fn reset_instant(&self) -> Option<i64> {
+        crate::reset::parse_offset_datetime(self.resets_at.as_deref()?.trim())
     }
 
     pub fn reset_value(&self) -> Option<&str> {
@@ -738,11 +736,7 @@ pub fn carry_missing_extra_windows(
             let measured = window.window.as_ref()?;
             measured.used_percent.filter(|used| used.is_finite())?;
             let last_known_at = window.last_known_at.unwrap_or(previous_measured_at);
-            let over_at = match measured
-                .resets_at
-                .as_deref()
-                .and_then(crate::reset::parse_offset_datetime)
-            {
+            let over_at = match measured.reset_instant() {
                 Some(reset) => reset,
                 None => last_known_at.checked_add(measured.window_minutes()?.checked_mul(60)?)?,
             };
@@ -903,21 +897,29 @@ fn pair_slots(
         }
     }
     if extras_are_model_pools(provider) {
-        let mut near = Vec::new();
+        // Check both directions against the same exact matches. An ambiguous
+        // slot still competes for every extra, even if it cannot take one.
         for (slot_index, slot) in slots.iter().enumerate() {
-            for (extra_index, extra) in extras.iter().enumerate() {
-                if !mirrored[slot_index] && !used[extra_index] && slot.near_pool_window(extra) {
-                    near.push((slot_index, extra_index));
-                }
+            if mirrored[slot_index] {
+                continue;
             }
-        }
-        for &(slot_index, extra_index) in &near {
-            if near.iter().filter(|pair| pair.0 == slot_index).count() == 1
-                && near.iter().filter(|pair| pair.1 == extra_index).count() == 1
+            let mut candidates = extras
+                .iter()
+                .enumerate()
+                .filter(|(i, extra)| !used[*i] && slot.near_pool_window(extra));
+            let Some((extra_index, extra)) = candidates.next() else {
+                continue;
+            };
+            if candidates.next().is_none()
+                && !slots.iter().enumerate().any(|(i, other)| {
+                    i != slot_index && !mirrored[i] && other.near_pool_window(extra)
+                })
             {
-                mirrored[slot_index] = true;
                 pairs[slot_index] = Some(extra_index);
             }
+        }
+        for (mirror, pair) in mirrored.iter_mut().zip(&pairs) {
+            *mirror |= pair.is_some();
         }
     }
     (mirrored, pairs)
@@ -1050,6 +1052,18 @@ mod tests {
     }
 
     #[test]
+    fn ambiguous_slot_still_competes_for_a_unique_slots_only_candidate() {
+        let first = reset_window("2026-12-11T10:00:00Z");
+        let second = reset_window("2026-12-11T10:01:00Z");
+        let shared = reset_window(" 2026-12-11T10:00:30Z ");
+        let other = reset_window("2026-12-11T10:01:30Z");
+        assert_eq!(
+            mirrored_slots("antigravity", &[&first, &second], &[&shared, &other]),
+            [false, false]
+        );
+    }
+
+    #[test]
     fn near_reset_of_an_independent_limit_is_not_a_mirror() {
         let weekly = reset_window("2026-12-11T10:00:00Z");
         let scoped = reset_window("2026-12-11T10:00:30Z");
@@ -1173,6 +1187,17 @@ mod tests {
             now + 7_000
         ));
         assert!(late["usage"]["extraRateWindows"].is_null());
+    }
+
+    #[test]
+    fn padded_reset_expires_a_kept_window_at_the_displayed_instant() {
+        let previous = cursor_with_grok(" 2023-11-14T22:13:20Z ");
+        assert!(!carry_missing_extra_windows(
+            &mut cursor_without_grok(),
+            &previous,
+            1_699_999_900,
+            1_700_000_000
+        ));
     }
 
     #[test]

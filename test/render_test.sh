@@ -1017,6 +1017,14 @@ assert_equals "control-char provider icon font falls back to default" "sketchyba
 out=$(run_common_eval 'printf "%s" "${SHOWY_QUOTA_SKETCHYBAR_PROVIDER_ICON_FONT}"' SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_SKETCHYBAR_PROVIDER_ICON_FONT='SF Pro:Bold:13.0')
 assert_equals "valid provider icon font with spaces is honored" "SF Pro:Bold:13.0" "${out}"
 
+# A zero interval defeats backoff, and a zero deadline aborts every send.
+# shellcheck disable=SC2016
+out=$(run_common_eval 'printf "%s:%s" "$SHOWY_QUOTA_ZELLIJ_PIPE_INTERVAL" "$SHOWY_QUOTA_ZELLIJ_PIPE_TIMEOUT_TENTHS"' SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_ZELLIJ_PIPE_INTERVAL=00 SHOWY_QUOTA_ZELLIJ_PIPE_TIMEOUT_TENTHS=0)
+assert_equals "zero pipe timings fall back to defaults" "10:20" "${out}"
+# shellcheck disable=SC2016
+out=$(run_common_eval 'printf "%s:%s" "$SHOWY_QUOTA_ZELLIJ_PIPE_INTERVAL" "$SHOWY_QUOTA_ZELLIJ_PIPE_TIMEOUT_TENTHS"' SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_ZELLIJ_PIPE_INTERVAL=1 SHOWY_QUOTA_ZELLIJ_PIPE_TIMEOUT_TENTHS=01)
+assert_equals "minimum pipe timings remain valid" "1:1" "${out}"
+
 # Zellij pipe identifiers are restricted to safe tokens.
 # shellcheck disable=SC2016
 out=$(run_common_eval 'printf "%s" "${SHOWY_QUOTA_ZELLIJ_WIDGET}"' SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_ZELLIJ_WIDGET='foo::bar')
@@ -1038,6 +1046,19 @@ assert_equals "overlong widget falls back to default" "pipe_showy_quota" "${out}
 # shellcheck disable=SC2016
 out=$(run_common_eval 'printf "%s" "${SHOWY_QUOTA_ZELLIJ_PIPE_NAME}"' SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_ZELLIJ_PIPE_NAME="${long_zellij_identifier}")
 assert_equals "overlong pipe name falls back to default" "showy-quota" "${out}"
+
+# Explicit fixture mode must never switch to cache/fetch mode on an empty path.
+for driver in tmux-bar zellij-bar waybar polybar; do
+    for flag in --json --fixture; do
+        if out=$(SHOWY_QUOTA_NO_CONFIG=1 SHOWY_QUOTA_FETCH_BIN=false \
+            SHOWY_QUOTA_CACHE_DIR="${TMP}/empty-input" \
+            "${REPO_ROOT}/bin/showy-quota-${driver}" "${flag}" '' 2>&1); then
+            fail "${driver} rejects an empty ${flag} path" "${out}"
+        else
+            assert_contains "${driver} explains an empty ${flag} path" "requires path or -" "${out}"
+        fi
+    done
+done
 
 # ── countdown formatting ──────────────────────────────────────────────
 printf '\ncountdown formatting\n'

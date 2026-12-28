@@ -907,7 +907,9 @@ impl State {
     }
 
     fn kick_health_probe(&mut self) {
-        if !self.permissions_granted || self.health_in_flight {
+        // Both requests share one watchdog. A timer or pane exit must not
+        // restart it while /usage is still collecting providers.
+        if !self.permissions_granted || self.health_in_flight || self.usage_in_flight {
             return;
         }
         if self.serve_url.trim().is_empty() {
@@ -933,7 +935,11 @@ impl State {
     }
 
     fn kick_usage(&mut self) {
-        if !self.permissions_granted || self.usage_in_flight || self.serve_url.trim().is_empty() {
+        if !self.permissions_granted
+            || self.health_in_flight
+            || self.usage_in_flight
+            || self.serve_url.trim().is_empty()
+        {
             return;
         }
         self.expire_stale_discovery();
@@ -1092,6 +1098,11 @@ impl State {
             }
         } else {
             self.cli_hold_until = None;
+        }
+        // With no hold, there was no health probe to leave Serve. Otherwise
+        // discovery and provider completions treat this as a recovered serve.
+        if self.source == Source::Serve {
+            self.set_source(Source::Probing);
         }
         self.kick_cli_fallback();
     }
@@ -2848,6 +2859,25 @@ mod tests {
         state.tick();
         assert!(state.usage_in_flight);
         assert!(state.web_flight_started_at.is_some());
+    }
+
+    #[test]
+    fn reprobe_tick_does_not_extend_a_hung_usage_request() {
+        let mut state = State {
+            permissions_granted: true,
+            source: Source::Probing,
+            cli_fallback: CliFallback::Off,
+            ..State::default()
+        };
+        state.kick_usage();
+        let start = state.now;
+        state.now += 3.0;
+        state.tick();
+        assert!(!state.health_in_flight);
+        state.now = start + state.usage_timeout_seconds;
+        state.tick();
+        assert!(!state.usage_in_flight);
+        assert_eq!(state.consecutive_serve_failures, 1);
     }
 
     #[test]
@@ -4879,6 +4909,28 @@ mod tests {
             !s.has_provider_work_in_flight(),
             "zero CLI spawned across the whole recovery"
         );
+    }
+
+    #[test]
+    fn zero_jitter_accepts_fallback_after_established_serve_fails() {
+        let mut state = holding_state();
+        state.fallback_jitter_seconds = 0.0;
+        state.failures_before_cli = 1;
+        state.discovered_providers = vec!["codex".into()];
+        state.discovered_providers_at = Some(state.now);
+        state.handle_usage_failure();
+        let attempt = state.provider_states["codex"]
+            .active_attempt_token
+            .clone()
+            .expect("immediate CLI attempt");
+        state.update(Event::RunCommandResult(
+            Some(0),
+            provider_record(&mixed_payload(), "codex"),
+            Vec::new(),
+            provider_fallback_context_with_attempt("codex", &attempt),
+        ));
+        assert_eq!(state.source, Source::Cli);
+        assert!(state.last_output.contains("⚠cli"));
     }
 
     #[test]

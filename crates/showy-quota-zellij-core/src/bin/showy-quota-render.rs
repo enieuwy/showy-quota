@@ -90,7 +90,15 @@ struct Cli {
 const PICK_NONE_QUALIFIES_EXIT: i32 = 3;
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string().unwrap_or_else(|_| {
+                eprintln!("showy-quota-render: arguments must be valid UTF-8");
+                process::exit(2);
+            })
+        })
+        .collect();
     if args.first().map(String::as_str) == Some("--run-bounded") {
         process::exit(bounded::run(&args[1..]));
     }
@@ -312,7 +320,11 @@ fn write_output(rendered: &str) -> Result<(), String> {
     // A consumer that stops reading early (e.g. `... | head`) closes the
     // pipe; that is not an error for a status renderer — exit quietly
     // instead of panicking on EPIPE like the default print! path would.
-    if let Err(err) = io::stdout().write_all(rendered.as_bytes()) {
+    let mut out = io::stdout().lock();
+    if let Err(err) = out
+        .write_all(rendered.as_bytes())
+        .and_then(|()| out.flush())
+    {
         if err.kind() == io::ErrorKind::BrokenPipe {
             return Ok(());
         }
@@ -324,15 +336,15 @@ fn write_output(rendered: &str) -> Result<(), String> {
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
     let mut format = Format::Zellij;
     let mut format_option = None;
-    let mut json_path = Some(String::from("-"));
-    let mut json_seen = false;
+    let mut json_path = None;
     let mut from_cache = false;
     let mut stale = false;
     let mut degraded_cli = false;
     let mut ansi = false;
     let mut provider_filter = Vec::new();
     let mut emit = Emit::Render;
-    let mut join = String::from(" ");
+    let mut join = None;
+    let mut pick_flag = None;
     let mut pick_window = String::from("worst");
     let mut pick_min_remaining = 0;
     let mut pick_json = false;
@@ -345,21 +357,20 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
             "--format" => {
                 format_option = Some(args.next().ok_or("--format requires a value")?);
             }
-            "--join" => join = args.next().ok_or("--join requires a separator")?,
+            "--join" => join = Some(args.next().ok_or("--join requires a separator")?),
             "--json" => {
                 if from_cache {
                     return Err(String::from(
                         "--json and --from-cache are mutually exclusive",
                     ));
                 }
-                json_seen = true;
                 json_path = Some(
                     args.next()
                         .ok_or_else(|| String::from("--json requires path or -"))?,
                 );
             }
             "--from-cache" => {
-                if json_seen {
+                if json_path.is_some() {
                     return Err(String::from(
                         "--json and --from-cache are mutually exclusive",
                     ));
@@ -419,6 +430,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
                     .next()
                     .ok_or_else(|| String::from("--provider requires ID[,ID...]"))?;
                 provider_filter = parse_provider_filter(&value)?;
+                if provider_filter.is_empty() {
+                    return Err(String::from("--provider requires ID[,ID...]"));
+                }
             }
             "--window" => {
                 let value = args.next().ok_or("--window requires a value")?;
@@ -429,9 +443,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
                     return Err(format!("invalid window: {value}"));
                 }
                 pick_window = value;
+                pick_flag = Some(arg);
             }
             "--min-remaining" => {
                 let value = args.next().ok_or("--min-remaining requires 0-100")?;
+                pick_flag = Some(arg);
                 pick_min_remaining = value
                     .parse::<i32>()
                     .map_err(|_| "invalid --min-remaining")?;
@@ -440,6 +456,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
                 }
             }
             "--pick-format" => {
+                pick_flag = Some(arg);
                 pick_json = match args.next().as_deref() {
                     Some("id") => false,
                     Some("json") => true,
@@ -478,8 +495,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
             None
         }
     };
-    if emit != Emit::Template && join != " " {
+    if emit != Emit::Template && join.is_some() {
         return Err(String::from("--join requires --emit template"));
+    }
+    if emit != Emit::Pick {
+        if let Some(flag) = pick_flag {
+            return Err(format!("{flag} requires --emit pick"));
+        }
     }
     if sketchybar_flag_seen
         && !matches!(
@@ -504,14 +526,14 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Cli, String> {
         input: if from_cache {
             Input::Cache
         } else {
-            Input::Json(json_path.expect("json path is present without --from-cache"))
+            Input::Json(json_path.unwrap_or_else(|| String::from("-")))
         },
         stale,
         degraded_cli,
         ansi,
         provider_filter,
         template_format,
-        join,
+        join: join.unwrap_or_else(|| String::from(" ")),
         pick_window,
         pick_min_remaining,
         pick_json,
@@ -1344,7 +1366,10 @@ mod bounded {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        let _ = out.flush();
+        if out.flush().is_err() {
+            terminate(&mut child);
+            return 1;
+        }
 
         loop {
             if let Some(sig) = caught() {

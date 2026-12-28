@@ -36,7 +36,7 @@ use crate::sketchybar_ring::{
 const DEFAULT_COMPACT_PROVIDER_THRESHOLD: i64 = 5;
 
 /// What the state document is built from.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StateSource {
     /// The unwrapped CodexBar provider array, when the cache was readable.
     pub payload: Option<Vec<u8>>,
@@ -45,6 +45,17 @@ pub struct StateSource {
     pub provider_meta: Vec<ProviderCacheMeta>,
     /// Age of the cache file; `None` when there is no file.
     pub cache_age_seconds: Option<i64>,
+}
+
+impl Default for StateSource {
+    fn default() -> Self {
+        Self {
+            payload: None,
+            source: String::from("unknown"),
+            provider_meta: Vec::new(),
+            cache_age_seconds: None,
+        }
+    }
 }
 
 impl StateSource {
@@ -59,13 +70,11 @@ impl StateSource {
                 cache_age_seconds: mtime_epoch.map(|mtime| age_seconds(now_epoch, Some(mtime))),
             },
             Err(_) => Self {
-                payload: None,
-                source: String::from("unknown"),
-                provider_meta: Vec::new(),
                 cache_age_seconds: std::fs::metadata(cache_paths_from_env().usage_file)
                     .ok()
                     .and_then(|metadata| metadata.modified().ok())
                     .map(|mtime| age_seconds(now_epoch, Some(system_time_epoch(mtime)))),
+                ..Self::default()
             },
         }
     }
@@ -120,7 +129,8 @@ impl StateSettings {
             force_degraded_cli: false,
             compact_provider_threshold: env("SHOWY_QUOTA_SKETCHYBAR_COMPACT_PROVIDER_COUNT")
                 .and_then(|value| parse_refresh_seconds(&value))
-                .unwrap_or(DEFAULT_COMPACT_PROVIDER_THRESHOLD),
+                .unwrap_or(DEFAULT_COMPACT_PROVIDER_THRESHOLD)
+                .min(4096),
             pace_width,
             usage_file: cache_paths_from_env().usage_file,
             config_file: config_dir.join("showy-quota").join("config.env"),
@@ -957,15 +967,11 @@ mod tests {
 
     #[test]
     fn unreadable_cache_reports_unavailable_without_providers() {
-        let source = StateSource {
-            payload: None,
-            source: String::from("unknown"),
-            provider_meta: Vec::new(),
-            cache_age_seconds: None,
-        };
+        let source = StateSource::default();
         let state = state(&source, &config(), &settings());
         assert_eq!(state["available"], false);
         assert_eq!(state["stale"], false);
+        assert_eq!(state["cache"]["source"], "unknown");
         assert_eq!(state["emptyReason"], "unavailable");
         assert!(state["cacheAgeSeconds"].is_null());
         assert_eq!(state["providerMetrics"], json!([]));
@@ -1505,12 +1511,7 @@ mod tests {
 
     #[test]
     fn unreadable_cache_has_no_rings() {
-        let source = StateSource {
-            payload: None,
-            source: String::from("unknown"),
-            provider_meta: Vec::new(),
-            cache_age_seconds: None,
-        };
+        let source = StateSource::default();
         assert_eq!(
             state(&source, &config(), &settings())["presentation"]["rings"],
             json!([])

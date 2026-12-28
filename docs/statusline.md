@@ -122,13 +122,9 @@ Rendering is cache-first, so hot invocations are cheap:
 
 - The native `showy-quota-render` binary formats a cached snapshot in well under
   a millisecond.
-- The wrapped `showy-quota-fetch` respects the refresh window
-  (`SHOWY_QUOTA_REFRESH_SECONDS`, default 120s): within the window it returns the
-  cached snapshot without any network call. Only after the window elapses does
-  one invocation refresh from `codexbar serve` (or the CLI fallback).
-
-The remaining cost is shell process startup across the wrapper → fetch → render
-chain (roughly a couple hundred milliseconds on an Apple M1 Max), not I/O. That
-is well within a status-line refresh budget, and because most renders are cached
-reads, they never block on the network. If you set a `refreshInterval`, keep it
-comfortably above `1` so repeated renders stay on the cached path.
+- The bar renders a usable cache immediately. It starts `showy-quota-fetch`
+  in the background when the cache reaches `SHOWY_QUOTA_CODEXBAR_SERVE_REFRESH_SECONDS`
+  (default 60s) or, without a serve URL, `SHOWY_QUOTA_REFRESH_SECONDS` (default 120s).
+  An idle or empty strip asks the fetcher to check the cache immediately.
+- Only a missing or unusable cache makes the bar wait for a fetch.
+  If you set a `refreshInterval`, keep it comfortably above `1` to limit process starts.

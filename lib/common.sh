@@ -53,7 +53,10 @@ showy_quota_uint_config() {
         reason=not_integer
     else
         value=$((10#${raw}))
-        if [[ -n "${max}" ]] && (( value > max )); then
+        if (( value < ${4:-0} )); then
+            value="${fallback}"
+            reason=below_min
+        elif [[ -n "${max}" ]] && (( value > max )); then
             value="${max}"
             reason=above_max
         fi
@@ -345,8 +348,8 @@ if (( SHOWY_QUOTA_GOOD_MIN_REMAINING < SHOWY_QUOTA_WARN_MIN_REMAINING )); then
 fi
 showy_quota_uint_config SHOWY_QUOTA_TIME_WARN_MINUTES 30
 showy_quota_uint_config SHOWY_QUOTA_DIM_WINDOW_MINUTES 10080
-showy_quota_uint_config SHOWY_QUOTA_ZELLIJ_PIPE_INTERVAL 10 86400
-showy_quota_uint_config SHOWY_QUOTA_ZELLIJ_PIPE_TIMEOUT_TENTHS 20 36000
+showy_quota_uint_config SHOWY_QUOTA_ZELLIJ_PIPE_INTERVAL 10 86400 1
+showy_quota_uint_config SHOWY_QUOTA_ZELLIJ_PIPE_TIMEOUT_TENTHS 20 36000 1
 
 # ── serve cadence derivation ───────────────────────────────────────────
 # Serve cadence tracks the freshness contract instead of oversampling it: a
@@ -582,7 +585,7 @@ showy_quota_provider_ids_from_payload() {
         def valid_provider_id:
             type == "string"
             and (length <= 64)
-            and test("^[A-Za-z0-9_.-]+$")
+            and test("\\A[A-Za-z0-9_.-]+\\z")
             and . != "."
             and . != ".."
             and (startswith("-") | not);
@@ -1147,7 +1150,7 @@ showy_quota_json_valid() {
         def valid_provider_id:
             type == "string"
             and (length <= 64)
-            and test("^[A-Za-z0-9_.-]+$")
+            and test("\\A[A-Za-z0-9_.-]+\\z")
             and . != "."
             and . != ".."
             and (startswith("-") | not);

@@ -74,8 +74,8 @@ if [[ "${mode}" == "explain" ]]; then
     if [[ -n "${data}" ]]; then
         decisions=$(printf '%s' "${data}" | showy_quota_explain_providers)
         plan_file=$(mktemp "${TMPDIR:-/tmp}/showy-quota-plan.XXXXXX")
+        trap 'rm -f -- "${plan_file}"' EXIT
         if ! printf '%s' "${data}" | "${render_bin}" --emit plan --json - > "${plan_file}"; then
-            rm -f -- "${plan_file}"
             showy_quota_die "cannot resolve the provider render plan"
         fi
         decisions=$(printf '%s' "${decisions}" | jq -c --slurpfile plans "${plan_file}" '
@@ -89,7 +89,6 @@ if [[ "${mode}" == "explain" ]]; then
                   elif .reason == "included" then
                     .position = ($visible | index($decision.provider))
                   else . end)')
-        rm -f -- "${plan_file}"
     else
         decisions='[]'
     fi

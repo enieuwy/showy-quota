@@ -25,7 +25,9 @@ set -euo pipefail
 # Drain stdin. Claude Code (and Claude-Code-compatible harnesses) pipe a session
 # JSON blob here; we do not need any of it, but leaving a pipe unread can wedge
 # the writer, so consume it to EOF before doing anything else.
-cat >/dev/null 2>&1 || true
+if [[ ! -t 0 ]]; then
+    cat >/dev/null 2>&1 || true
+fi
 
 # Resolve this script through any symlink chain so a dotfile-managed or
 # hand-symlinked install still finds its sibling bin/ directory.

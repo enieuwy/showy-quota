@@ -1384,7 +1384,7 @@ fn ring_popup_args(
             ]);
         } else {
             let height = if window.breakdown { 2 } else { 4 };
-            let gauge_color = if window.breakdown {
+            let gauge_color = if window.breakdown && !unit.stale && window.last_known_at.is_none() {
                 format!(
                     "0xff{}",
                     scale_hex(&settings.ring_window_hex(window), "0.55")
@@ -1408,7 +1408,9 @@ fn ring_popup_args(
     // `↻` label. When both apply the refill note wins: the label is on the
     // strip, and the incident already has its own alert row.
     let note = match unit.incident.as_ref() {
-        Some(incident) if !unit.label.contains(REFILL_GLYPH) => incident_note(incident),
+        Some(incident) if !unit.label.contains(REFILL_GLYPH) => {
+            incident_note(incident, settings.popup_on_click)
+        }
         _ => unit.note.clone(),
     };
     if note.is_empty() {
@@ -1503,7 +1505,7 @@ fn popup_row_text(
     )
 }
 
-fn incident_note(incident: &RingIncident) -> String {
+fn incident_note(incident: &RingIncident, popup_on_click: bool) -> String {
     let (logo, kind) = match incident.indicator.as_str() {
         "minor" => ("yellow", "minor incident"),
         "maintenance" => ("yellow", "maintenance"),
@@ -1512,9 +1514,14 @@ fn incident_note(incident: &RingIncident) -> String {
         indicator => ("tinted", indicator),
     };
     let mut note = format!("{logo} logo = {kind}");
-    if status_url_is_openable(&incident.url) {
+    if status_opens_page(&incident.indicator, &incident.url) {
         if let Some(host) = url_host(&incident.url) {
-            note.push_str(&format!(" · click opens {host}"));
+            let button = if popup_on_click {
+                "right-click"
+            } else {
+                "click"
+            };
+            note.push_str(&format!(" · ring {button} opens {host}"));
         }
     }
     note

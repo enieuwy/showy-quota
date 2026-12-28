@@ -23,7 +23,8 @@ showy_quota_filter_records() {
         --arg mode "${mode}" '
         def valid_provider_id:
             type == "string"
-            and test("^[A-Za-z0-9_.-]+$")
+            and (length <= 64)
+            and test("\\A[A-Za-z0-9_.-]+\\z")
             and . != "."
             and . != ".."
             and (startswith("-") | not);
@@ -35,14 +36,14 @@ showy_quota_filter_records() {
             ($items | index($provider)) as $idx
             | if $idx == null then 1000000 else $idx end;
         def reason($allow_list; $exclude_list):
-            if (.provider | valid_provider_id | not) then "invalid_id"
+            if type != "object" or (.provider | valid_provider_id | not) then "invalid_id"
             elif (.error // null) != null then "error_record"
             elif ((.usage | type) != "object"
                 or ([
                     .usage.primary,
                     .usage.secondary,
                     .usage.tertiary
-                ] | any(. != null and (.usedPercent | type == "number")) | not))
+                ] | any(type == "object" and (.usedPercent | type == "number")) | not))
                 then "no_numeric_usage_window"
             elif (.provider as $p | $exclude_list | index($p)) != null
                 then "excluded_by_denylist"
@@ -50,7 +51,8 @@ showy_quota_filter_records() {
                 and (.provider as $p | $allow_list | index($p)) == null
                 then "excluded_by_allowlist"
             else "included" end;
-        (list($allow)) as $allow_list
+        (if type == "object" then .providers else . end)
+        | (list($allow)) as $allow_list
         | (list($exclude)) as $exclude_list
         | (list($order)) as $order_list
         | if $mode == "filtered" then
@@ -69,7 +71,7 @@ showy_quota_filter_records() {
               else $included end) as $ordered
             | (. as $records
             | [ $records | to_entries[] | . as $entry
-                | ($entry.value.provider // null) as $provider
+                | ($entry.value.provider? // null) as $provider
                 | ($entry.value | reason($allow_list; $exclude_list)) as $why
                 | {
                     provider: $provider,

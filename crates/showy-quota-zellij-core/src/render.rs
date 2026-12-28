@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
@@ -10,8 +11,8 @@ use crate::codexbar::{
     ProviderRecord, Usage, UsageWindow,
 };
 use crate::config::RenderConfig;
-use crate::palette::{hex_to_rgb, normalized_hex, Severity};
-use crate::reset::{minutes_until, reset_clock, reset_epoch};
+use crate::palette::{hex_to_rgb, normalized_hex, validated_hex, Severity};
+use crate::reset::{minutes_until_epoch, reset_clock, reset_epoch};
 use crate::sketchybar::measured_extra;
 
 /// Snapshot metadata supplied by the data plane, not parsed from quota records.
@@ -173,14 +174,13 @@ fn planned_window(
 /// Resolve mode, family assembly and marker deduplication without rendering or I/O.
 pub fn render_plan(records: &[ProviderRecord], config: &RenderConfig) -> Vec<ProviderRenderPlan> {
     let mut filtered;
-    let source =
-        if config.window_mode != "all" || config.windows != ["primary", "secondary", "tertiary"] {
-            filtered = records.to_vec();
-            config.filter_windows(&mut filtered);
-            &filtered
-        } else {
-            records
-        };
+    let source = if filters_windows(config) {
+        filtered = records.to_vec();
+        config.filter_windows(&mut filtered);
+        &filtered
+    } else {
+        records
+    };
     let mut visible: Vec<&ProviderRecord> = source
         .iter()
         .filter(|record| is_renderable(record) || is_errored(record))
@@ -599,15 +599,7 @@ pub fn render_vertical(
     config: &RenderConfig,
     options: RenderOptions,
 ) -> Result<String, RenderError> {
-    if config.terminal_bar_mode == "portable" {
-        let rows = render_rows(payload, config, options, OutputFormat::Zellij)?;
-        return Ok(rows
-            .into_iter()
-            .map(|row| row.text)
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n");
-    }
+    let portable = config.terminal_bar_mode == "portable";
     let mut records = parse_render_payload(payload).map_err(|_| RenderError::InvalidPayload)?;
     let total = records.len();
     config.filter_windows(&mut records);
@@ -624,10 +616,35 @@ pub fn render_vertical(
     let mut out = String::new();
 
     if records.is_empty() {
-        dim(&mut out, format, options.color);
+        dim(&mut out, format, options.color && !portable);
         out.push_str(empty_reason(total, candidates, config).label());
-        reset(&mut out, format, options.color);
+        reset(&mut out, format, options.color && !portable);
         out.push('\n');
+    }
+
+    if portable {
+        let overflow = adaptive_records(&mut records, config, options, format, 0);
+        for record in records {
+            let sigil = provider_sigil(&record.provider);
+            if is_errored(record) {
+                render_error_provider(&mut out, record, &sigil, config, options, format, chunk_bg);
+            } else {
+                render_provider(&mut out, record, &sigil, config, options, format);
+            }
+            out.push('\n');
+        }
+        if overflow > 0 {
+            writeln!(out, "+{overflow}").unwrap();
+        }
+        vertical_markers(
+            &mut out,
+            config,
+            RenderOptions {
+                color: false,
+                ..options
+            },
+        );
+        return Ok(out);
     }
 
     // Units are bound rather than iterated inline: the window borrows below live
@@ -658,7 +675,7 @@ pub fn render_vertical(
     let label_width = groups
         .iter()
         .flat_map(|(_, windows)| windows.iter())
-        .map(|window| window.label.chars().count())
+        .map(|window| window.label.width())
         .max()
         .unwrap_or(0);
     // Pooled providers carry a family superscript (`AGᴳ`), so the chip column is
@@ -666,7 +683,7 @@ pub fn render_vertical(
     // out of the shared column.
     let sigil_width = groups
         .iter()
-        .map(|(sigil, _)| sigil.chars().count())
+        .map(|(sigil, _)| sigil.width())
         .max()
         .unwrap_or(2);
 
@@ -716,6 +733,12 @@ pub fn render_vertical(
         }
     }
 
+    let countdown_width = lines
+        .iter()
+        .map(|(_, window, _)| window.countdown.len())
+        .max()
+        .unwrap_or(0)
+        .max(4);
     let group_breaks = config.vertical_sort != "urgency";
     for (index, (sigil, window, head)) in lines.iter().enumerate() {
         if group_breaks && *head && index > 0 {
@@ -725,7 +748,11 @@ pub fn render_vertical(
         // width but not its color: a tinted, letterless stub reads as the first
         // cells of the bar.
         let chip = if *head {
-            format!("{sigil:<sigil_width$}")
+            format!(
+                "{sigil}{:padding$}",
+                "",
+                padding = sigil_width - sigil.width()
+            )
         } else {
             " ".repeat(sigil_width)
         };
@@ -739,58 +766,51 @@ pub fn render_vertical(
                 window,
                 width,
                 label_width,
+                countdown_width,
             },
         );
         out.push('\n');
     }
 
-    // Strip-level state gets its own trailing line: a vertical view has no
-    // shared line to hang the markers on.
-    if !options.stale {
-        if let Some(suffix) = freshness_suffix(config, options.freshness) {
-            style_text(
-                &mut out,
-                &suffix,
-                Some(&config.palette_countdown),
-                Some(chunk_bg),
-                Weight::Normal,
-                format,
-                options.color,
-            );
-            out.push('\n');
-        }
-    }
-    let mut glyphs: Vec<&str> = Vec::new();
-    if options.stale {
-        glyphs.push(config.stale_glyph.as_str());
-    }
-    if options.degraded_cli {
-        glyphs.push(config.degraded_cli_glyph.as_str());
-    }
-    for (index, glyph) in glyphs.iter().enumerate() {
-        if index > 0 {
+    vertical_markers(&mut out, config, options);
+    Ok(out)
+}
+
+// Freshness gets its own line; stale and degraded share a line.
+fn vertical_markers(out: &mut String, config: &RenderConfig, options: RenderOptions) {
+    let markers = FinalMarkers::new(config, options);
+    let mut previous_state = false;
+    for (text, state) in markers.iter() {
+        if previous_state {
             out.push(' ');
         }
         style_text(
-            &mut out,
-            glyph,
-            Some(&config.palette_countdown_warn),
-            Some(chunk_bg),
-            Weight::Bold,
-            format,
+            out,
+            text,
+            Some(if state {
+                &config.palette_countdown_warn
+            } else {
+                &config.palette_countdown
+            }),
+            Some(&config.palette_bg),
+            if state { Weight::Bold } else { Weight::Normal },
+            OutputFormat::Zellij,
             options.color,
         );
+        if !state {
+            out.push('\n');
+        }
+        previous_state = state;
     }
-    if !glyphs.is_empty() {
+    if previous_state {
         out.push('\n');
     }
-
-    Ok(out)
 }
 
 /// One window of the vertical view, already resolved to what a line needs.
 struct VerticalWindow<'a> {
     label: String,
+    countdown: String,
     remaining: i32,
     policy: crate::config::ThresholdPolicy,
     reset: Option<&'a str>,
@@ -918,19 +938,16 @@ fn vertical_windows<'a>(
             _ => horizon,
         };
         let reset = entry.window.reset_value();
+        let remaining = 100 - entry.window.used_pct_floor();
+        let minutes = countdown_minutes(reset, now_epoch, stale, config);
         out.push(VerticalWindow {
             label,
-            remaining: 100 - entry.window.used_pct_floor(),
+            countdown: primary_label(minutes, remaining, reset),
+            remaining,
             policy: config.window_policy(record, Some(entry.window)),
             reset,
             window: entry.window.window_minutes(),
-            minutes: reset.and_then(|value| {
-                minutes_until(
-                    value,
-                    now_epoch,
-                    config.reset_description_timezone_offset_minutes,
-                )
-            }),
+            minutes,
             order,
             stale,
         });
@@ -989,6 +1006,7 @@ struct VerticalLine<'a> {
     window: &'a VerticalWindow<'a>,
     width: usize,
     label_width: usize,
+    countdown_width: usize,
 }
 
 fn render_vertical_line(
@@ -1020,7 +1038,6 @@ fn render_vertical_line(
     } else {
         (window.reset, window.window)
     };
-    let countdown = primary_label(window.minutes, window.remaining, window.reset);
     let time_color = if stale {
         config.palette_stale.as_str()
     } else if window
@@ -1066,7 +1083,12 @@ fn render_vertical_line(
     // track's background hid where measurement begins.
     style_text(
         out,
-        &format!(" {:<width$} ", window.label, width = line.label_width),
+        &format!(
+            " {}{:padding$} ",
+            window.label,
+            "",
+            padding = line.label_width - window.label.width()
+        ),
         Some(&config.palette_countdown),
         Some(chunk_bg),
         Weight::Normal,
@@ -1128,10 +1150,15 @@ fn render_vertical_line(
         options.color,
     );
 
-    if config.severity_glyphs && !stale {
+    if config.severity_glyphs {
+        let marker = if stale {
+            " "
+        } else {
+            window.policy.severity(window.remaining).marker()
+        };
         style_text(
             out,
-            window.policy.severity(window.remaining).marker(),
+            marker,
             Some(&color),
             Some(chunk_bg),
             Weight::Bold,
@@ -1150,11 +1177,10 @@ fn render_vertical_line(
         format,
         options.color,
     );
-    // Countdowns are padded to the widest form (`idle`, `1:23`) so every line
-    // ends at the same column.
+    // Two-digit hours (`10:23`) need more room than `idle` or `1:23`.
     style_text(
         out,
-        &format!("{countdown:<4}"),
+        &format!("{:<width$}", window.countdown, width = line.countdown_width),
         Some(time_color),
         Some(chunk_bg),
         Weight::Bold,
@@ -1247,6 +1273,13 @@ impl EmptyReason {
     }
 }
 
+fn filters_windows(config: &RenderConfig) -> bool {
+    config.window_mode != "all"
+        || ["primary", "secondary", "tertiary"]
+            .iter()
+            .any(|slot| !config.window_enabled(slot, None))
+}
+
 /// Classify an empty strip. `candidates` are the records that could have been
 /// drawn (renderable or errored) before the provider filters ran.
 pub(crate) fn empty_reason(total: usize, candidates: usize, config: &RenderConfig) -> EmptyReason {
@@ -1254,9 +1287,7 @@ pub(crate) fn empty_reason(total: usize, candidates: usize, config: &RenderConfi
         return EmptyReason::NoProviders;
     }
     let filtering = !config.providers.is_empty() || !config.providers_exclude.is_empty();
-    let window_filtering =
-        config.window_mode != "all" || config.windows != ["primary", "secondary", "tertiary"];
-    if (candidates > 0 && filtering) || window_filtering {
+    if (candidates > 0 && filtering) || filters_windows(config) {
         return EmptyReason::Filtered;
     }
     EmptyReason::Idle
@@ -1513,23 +1544,19 @@ fn render_error_provider(
     );
 }
 
-/// Center `text` within a field of `width` characters by padding both sides
+/// Center `text` within a field of `width` terminal cells by padding both sides
 /// with spaces, so a short label (e.g. the error chunk) occupies the same
 /// visual footprint as the indicator bar it replaces. Text at or beyond
 /// `width` is returned unpadded.
 fn center_pad(text: &str, width: usize) -> String {
-    let len = text.chars().count();
+    let len = text.width();
     if len >= width {
         return text.to_string();
     }
     let pad = width - len;
     let left = pad / 2;
     let right = pad - left;
-    let mut out = String::with_capacity(width);
-    out.push_str(&" ".repeat(left));
-    out.push_str(text);
-    out.push_str(&" ".repeat(right));
-    out
+    format!("{:left$}{text}{:right$}", "", "")
 }
 
 /// Colour for a provider's CodexBar incident indicator, or `None` when the
@@ -1595,13 +1622,12 @@ fn render_provider(
                 remaining = value;
                 severity = config.window_policy(record, Some(window)).severity(value);
             }
-            let minutes = window.reset_value().and_then(|reset| {
-                minutes_until(
-                    reset,
-                    options.now_epoch,
-                    config.reset_description_timezone_offset_minutes,
-                )
-            });
+            let minutes = countdown_minutes(
+                window.reset_value(),
+                options.now_epoch,
+                options.stale,
+                config,
+            );
             out.push_str(&format!(
                 " {}%/{}",
                 value.clamp(0, 100),
@@ -1637,27 +1663,7 @@ fn render_provider(
     let s_remaining = if s_used >= 0 { 100 - s_used } else { 0 };
 
     let p_reset = primary.and_then(UsageWindow::reset_value);
-    let minutes = p_reset.and_then(|reset| {
-        minutes_until(
-            reset,
-            options.now_epoch,
-            config.reset_description_timezone_offset_minutes,
-        )
-    });
-    let minutes = if options.stale && minutes == Some(0) {
-        p_reset
-            .and_then(|reset| {
-                reset_epoch(
-                    reset,
-                    options.now_epoch,
-                    config.reset_description_timezone_offset_minutes,
-                )
-            })
-            .filter(|epoch| *epoch > options.now_epoch)
-            .map(|_| 0)
-    } else {
-        minutes
-    };
+    let minutes = countdown_minutes(p_reset, options.now_epoch, options.stale, config);
     let countdown = if primary.is_some() {
         primary_label(minutes, p_remaining, p_reset)
     } else {
@@ -2798,6 +2804,25 @@ pub(crate) fn provider_sigil(provider: &str) -> String {
     )
 }
 
+// A stale reading cannot tell us the window has reset. A future reset
+// less than one minute away still legitimately rounds down to `now`.
+fn countdown_minutes(
+    reset: Option<&str>,
+    now_epoch: i64,
+    stale: bool,
+    config: &RenderConfig,
+) -> Option<i64> {
+    let epoch = reset_epoch(
+        reset?,
+        now_epoch,
+        config.reset_description_timezone_offset_minutes,
+    )?;
+    if stale && epoch <= now_epoch {
+        return None;
+    }
+    minutes_until_epoch(epoch, now_epoch)
+}
+
 fn primary_label(minutes: Option<i64>, remaining: i32, reset_value: Option<&str>) -> String {
     if let Some(minutes) = minutes {
         return format_countdown(minutes);
@@ -2875,13 +2900,13 @@ fn style_text(
             out.push_str("#[");
             if let Some(hex) = fg_hex {
                 out.push_str("fg=#");
-                out.push_str(hex);
+                out.push_str(validated_hex(hex));
                 sep = ",";
             }
             if let Some(hex) = bg_hex {
                 out.push_str(sep);
                 out.push_str("bg=#");
-                out.push_str(hex);
+                out.push_str(validated_hex(hex));
                 sep = ",";
             }
             if weight == Weight::Bold {
@@ -2928,12 +2953,12 @@ fn push_tmux_text(out: &mut String, text: &str) {
 
 fn ansi_fg(out: &mut String, hex: &str) {
     let (r, g, b) = hex_to_rgb(hex);
-    out.push_str(&format!("\x1b[38;2;{r};{g};{b}m"));
+    write!(out, "\x1b[38;2;{r};{g};{b}m").unwrap();
 }
 
 fn ansi_bg(out: &mut String, hex: &str) {
     let (r, g, b) = hex_to_rgb(hex);
-    out.push_str(&format!("\x1b[48;2;{r};{g};{b}m"));
+    write!(out, "\x1b[48;2;{r};{g};{b}m").unwrap();
 }
 
 fn reset(out: &mut String, output_format: OutputFormat, color: bool) {
@@ -3177,6 +3202,14 @@ mod tests {
                 .contains("AI idle"),
             "a window with no consumed quota is idle"
         );
+        let all = RenderConfig {
+            windows: vec!["all".into()],
+            ..RenderConfig::default()
+        };
+        assert_eq!(
+            render_zellij(idle, &all, base_options(false)).unwrap(),
+            "AI idle\n"
+        );
 
         assert!(
             render_zellij(b"[]", &config, base_options(false))
@@ -3287,6 +3320,8 @@ mod tests {
         assert_eq!(center_pad("abc", 6), " abc  ");
         assert_eq!(center_pad("abcdefgh", 6), "abcdefgh");
         assert_eq!(center_pad("⚠err", 12), "    ⚠err    ");
+        assert_eq!(center_pad("界err", 9), "  界err  ");
+        assert_eq!(center_pad("e\u{301}err", 8), "  e\u{301}err  ");
     }
 
     #[test]
@@ -3334,6 +3369,25 @@ mod tests {
         );
 
         assert_eq!(out, "#[fg=#161616,bg=#25be6a,bold]CL#[default]");
+    }
+
+    #[test]
+    fn tmux_accepts_prefixed_colors_and_replaces_invalid_overrides() {
+        let config = RenderConfig {
+            palette_bg: "#123456".into(),
+            palette_countdown_warn: "bad".into(),
+            ..RenderConfig::default()
+        };
+        let output = render_tmux(
+            br#"[{"provider":"claude","error":"offline"}]"#,
+            &config,
+            base_options(false),
+        )
+        .unwrap();
+        assert!(
+            output.contains("#[fg=#123456,bg=#6c7086,bold]CL"),
+            "{output}"
+        );
     }
 
     #[test]
@@ -4520,6 +4574,23 @@ mod tests {
     }
 
     #[test]
+    fn vertical_aligns_clocks_across_wide_labels_and_two_digit_hours() {
+        let payload = r#"[{"provider":"claude","usage":{
+            "primary":{"usedPercent":10,"windowMinutes":1440,"resetsAt":"2099-01-01T01:00:00Z"},
+            "extraRateWindows":[{"title":"界","window":{
+                "usedPercent":20,"windowMinutes":1440,"resetsAt":"2099-01-01T10:23:00Z"}}]
+        }}]"#;
+        let config = RenderConfig {
+            reset_description_timezone_offset_minutes: Some(0),
+            ..RenderConfig::default()
+        };
+        let lines = vertical_lines(payload.as_bytes(), &config, base_options(false));
+        assert!(lines[0].ends_with(" 01:00"), "{lines:?}");
+        assert!(lines[1].ends_with(" 10:23 10:23"), "{lines:?}");
+        assert_eq!(lines[0].width(), lines[1].width(), "{lines:?}");
+    }
+
+    #[test]
     fn vertical_reset_clock_can_be_traded_back_for_six_columns() {
         let plain = RenderConfig {
             vertical_reset_clock: false,
@@ -4575,6 +4646,48 @@ mod tests {
         // reading rather than the pacing, so it survives and only turns grey.
         assert!(!lines[0].contains('│'), "{lines:?}");
         assert!(lines[0].contains(" 90% 1h"), "{lines:?}");
+    }
+
+    #[test]
+    fn portable_vertical_keeps_state_and_empty_labels_without_ansi() {
+        let config = RenderConfig {
+            terminal_bar_mode: "portable".into(),
+            ..RenderConfig::default()
+        };
+        let options = RenderOptions {
+            stale: true,
+            degraded_cli: true,
+            ..base_options(true)
+        };
+        assert_eq!(
+            render_vertical(b"[]", &config, options).unwrap(),
+            "AI none\nstale cli\n"
+        );
+        assert_eq!(
+            render_vertical(TWO_FRESH_PROVIDERS, &config, options).unwrap(),
+            "CX 90%/1h\nCL 80%/1h\nstale cli\n"
+        );
+    }
+
+    #[test]
+    fn stale_countdowns_hide_elapsed_resets_but_keep_the_last_minute() {
+        let payload = br#"[{"provider":"claude","usage":{
+            "primary":{"usedPercent":20,"resetsAt":"2098-12-31T23:59:59Z"},
+            "secondary":{"usedPercent":30,"resetsAt":"2099-01-01T00:00:30Z"}
+        }}]"#;
+        let options = RenderOptions {
+            stale: true,
+            ..base_options(false)
+        };
+        let mut config = RenderConfig::default();
+        let lines = vertical_lines(payload, &config, options);
+        assert!(lines[0].contains(" 80% ?"), "{lines:?}");
+        assert!(lines[1].contains(" 70% now"), "{lines:?}");
+        config.terminal_bar_mode = "portable".into();
+        assert_eq!(
+            render_zellij(payload, &config, options).unwrap(),
+            "CL 80%/? 70%/now stale\n"
+        );
     }
 
     #[test]

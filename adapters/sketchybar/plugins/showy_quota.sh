@@ -333,8 +333,7 @@ write_state_providers() {
         printf '%s\n' "${providers}" > "${state_tmp}"
     else
         : > "${state_tmp}"
-    fi
-    mv -f "${state_tmp}" "${STATE_FILE}"
+    fi && mv -f "${state_tmp}" "${STATE_FILE}"
     mv_status=$?
     if (( mv_status != 0 )); then
         rm -f -- "${state_tmp}"
@@ -395,7 +394,12 @@ flush_sketchybar_queue() {
         i="${end}"
     done
     local status=0
-    ((${#filtered[@]} == 0)) || sketchybar "${filtered[@]}" >/dev/null 2>&1 || status=$?
+    if (( ${#filtered[@]} > 0 )); then
+        # Replacing items discards their values, even if the later frame
+        # send fails. The next tick must not skip matching old hashes.
+        rm -f -- "${FRAME_FILE}" || return 1
+        sketchybar "${filtered[@]}" >/dev/null 2>&1 || status=$?
+    fi
     SB_QUEUE=()
     return "${status}"
 }
@@ -1521,13 +1525,15 @@ else
         render_frame --or-empty
     fi
 fi
+# A renderer failure is not an empty provider set, even during a body switch.
+[[ -n "${frame_out}" ]] || exit 0
 parse_frame_output "${frame_out}"
 [[ -z "${SHOWY_QUOTA_FIXTURE:-}" ]] && (( FRAME_REFRESH )) && start_background_refresh
 
 desired_providers="${FRAME_PROVIDERS}"
 redeclared=0
 if [[ "${EFFECTIVE_BODY}" == "ring" ]]; then
-    ring_tick
+    ring_tick || exit 0
 else
 if [[ "${FRAME_REDECLARE}" != "-" ]]; then
     redeclared=1
@@ -1567,7 +1573,10 @@ if [[ "${FRAME_REDECLARE}" != "-" ]]; then
         [[ -n "${pid}" ]] && queue_provider_declaration "${pid}"
     done <<< "${desired_providers}"
     queue_bracket "${desired_providers}"
-    flush_sketchybar_queue
+    if ! flush_sketchybar_queue; then
+        showy_quota_log "failed to declare sketchybar rows; retrying next tick"
+        exit 0
+    fi
     write_state_providers "${desired_providers}" || showy_quota_log "failed to update sketchybar provider state"
     printf '%s\n' "rows" > "${BODY_FILE}" 2>/dev/null || true
     trigger_provider_change "${desired_providers}"

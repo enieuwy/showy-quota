@@ -96,28 +96,28 @@ impl RenderConfig {
     /// `hex_to_rgb`, so it has to degrade here too or a malformed override would
     /// ship a non-hex string to a consumer that cannot render it.
     pub fn severity_color(&self, severity: Severity, is_long: bool) -> String {
-        let raw = if is_long {
+        if is_long {
             self.dim_palette(severity)
         } else {
-            self.primary_palette(severity)
-        };
-        normalized_hex(&raw)
+            normalized_hex(self.primary_palette(severity))
+        }
     }
 
-    fn primary_palette(&self, severity: Severity) -> String {
+    fn primary_palette(&self, severity: Severity) -> &str {
         match severity {
-            Severity::Good => self.palette_primary_good.clone(),
-            Severity::Warn => self.palette_primary_warn.clone(),
-            Severity::Bad => self.palette_primary_bad.clone(),
+            Severity::Good => &self.palette_primary_good,
+            Severity::Warn => &self.palette_primary_warn,
+            Severity::Bad => &self.palette_primary_bad,
         }
     }
 
     /// Dimmed palette for long-horizon windows: explicit override when set,
     /// otherwise the primary palette scaled down by `palette_dim_scale`.
     fn dim_palette(&self, severity: Severity) -> String {
-        self.dim_override(severity)
-            .cloned()
-            .unwrap_or_else(|| scale_hex(&self.primary_palette(severity), &self.palette_dim_scale))
+        match self.dim_override(severity) {
+            Some(hex) => normalized_hex(hex),
+            None => scale_hex(self.primary_palette(severity), &self.palette_dim_scale),
+        }
     }
 
     fn dim_override(&self, severity: Severity) -> Option<&String> {
@@ -133,34 +133,34 @@ impl RenderConfig {
 /// the shell side's `SHOWY_QUOTA_PALETTE_PRIMARY_UNKNOWN` default (`6c7086`)
 /// so a malformed configured hex degrades to the same "unknown" colour on
 /// both ends instead of silently rendering pure black.
-const FALLBACK_RGB: (u8, u8, u8) = (0x6c, 0x70, 0x86);
+const FALLBACK_HEX: &str = "6c7086";
 
 /// Parse a `#`-optional 6-digit hex colour into `(r, g, b)`. The whole string
 /// is validated before any channel is decoded, so a malformed value (wrong
 /// length, non-hex characters, or a mix of both) always degrades to
-/// `FALLBACK_RGB` in full — never a partial mix of real and fallback bytes.
+/// `FALLBACK_HEX` in full — never a partial mix of real and fallback bytes.
 pub fn hex_to_rgb(hex: &str) -> (u8, u8, u8) {
+    let hex = validated_hex(hex);
+    let channel = |digits| u8::from_str_radix(digits, 16).expect("validated hex pair");
+    (channel(&hex[..2]), channel(&hex[2..4]), channel(&hex[4..]))
+}
+
+/// Borrow the digits directly for terminal styles, including on the per-cell path.
+pub(crate) fn validated_hex(hex: &str) -> &str {
     let hex = hex.strip_prefix('#').unwrap_or(hex);
-    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return FALLBACK_RGB;
-    }
-    match (
-        u8::from_str_radix(&hex[0..2], 16),
-        u8::from_str_radix(&hex[2..4], 16),
-        u8::from_str_radix(&hex[4..6], 16),
-    ) {
-        (Ok(r), Ok(g), Ok(b)) => (r, g, b),
-        _ => FALLBACK_RGB,
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        hex
+    } else {
+        FALLBACK_HEX
     }
 }
 
 /// Canonical lowercase 6-digit hex (no `#`) for a configured colour, degrading a
-/// value this parser cannot understand to `FALLBACK_RGB`. Use this wherever a
+/// value this parser cannot understand to `FALLBACK_HEX`. Use this wherever a
 /// palette string is handed to a consumer as text rather than decoded into an
 /// ANSI escape, so both surfaces degrade identically.
 pub(crate) fn normalized_hex(hex: &str) -> String {
-    let (r, g, b) = hex_to_rgb(hex);
-    format!("{r:02x}{g:02x}{b:02x}")
+    validated_hex(hex).to_ascii_lowercase()
 }
 
 pub(crate) fn scale_hex(hex: &str, factor: &str) -> String {
@@ -180,7 +180,10 @@ fn parse_factor(raw: &str) -> Option<(u64, u64)> {
         return None;
     }
     if let Some((int, frac)) = raw.split_once('.') {
-        if !int.bytes().all(|b| b.is_ascii_digit()) || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        if frac.is_empty()
+            || !int.bytes().all(|b| b.is_ascii_digit())
+            || !frac.bytes().all(|b| b.is_ascii_digit())
+        {
             return None;
         }
         let int = if int.is_empty() { "0" } else { int };
@@ -211,6 +214,12 @@ mod tests {
         assert_eq!(scale_hex("25be6a", "0.55"), "14683a");
         assert_eq!(scale_hex("f0af00", "0.55"), "846000");
         assert_eq!(scale_hex("ee5396", "0.55"), "822d52");
+    }
+
+    #[test]
+    fn missing_fraction_does_not_black_out_dimmed_windows() {
+        assert_eq!(scale_hex("25be6a", "."), "25be6a");
+        assert_eq!(scale_hex("25be6a", ".55"), "14683a");
     }
 
     #[test]

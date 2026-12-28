@@ -16,7 +16,7 @@ jobs:
   zellij-plugin:
     runs-on: ubuntu-latest
     permissions:
-      contents: write      # create the release and attach the plugin artifact
+      contents: read
       id-token: write      # OIDC token for provenance attestation
       attestations: write  # write the attestation
     steps:
@@ -41,64 +41,24 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           awk -v version="${VERSION}" '
-            $0 ~ "^## \\[" version "\\]" { capture = 1; next }
+            index($0, "## [" version "]") == 1 { capture = 1; next }
             capture && /^## \[/ { exit }
             capture { print }
           ' CHANGELOG.md > release-notes.md
           test -s release-notes.md
       - name: Check plugin exports
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          wasm = Path("showy-quota-zellij.wasm")
-          data = wasm.read_bytes()
-          assert data[:8] == b"\0asm\x01\0\0\0", "not a WebAssembly module"
-
-          def uleb(offset):
-              value = 0
-              shift = 0
-              while True:
-                  byte = data[offset]
-                  offset += 1
-                  value |= (byte & 0x7F) << shift
-                  if byte < 0x80:
-                      return value, offset
-                  shift += 7
-
-          exports = set()
-          offset = 8
-          while offset < len(data):
-              section_id = data[offset]
-              offset += 1
-              section_size, offset = uleb(offset)
-              section_end = offset + section_size
-              if section_id == 7:
-                  count, offset = uleb(offset)
-                  for _ in range(count):
-                      name_len, offset = uleb(offset)
-                      name = data[offset:offset + name_len].decode()
-                      offset += name_len
-                      offset += 1
-                      _, offset = uleb(offset)
-                      exports.add(name)
-              offset = section_end
-
-          required = {"_start", "load", "update", "render", "plugin_version"}
-          missing = required - exports
-          assert not missing, f"missing WASM exports: {sorted(missing)}"
-          PY
+        run: python3 scripts/check_plugin_exports.py showy-quota-zellij.wasm
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: showy-quota-zellij.wasm
-      - name: Attach plugin artifact
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+      - name: Stage plugin and notes
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          body_path: release-notes.md
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
+          name: release-plugin
+          if-no-files-found: error
+          path: |
+            release-notes.md
             showy-quota-zellij.wasm
             showy-quota-zellij.wasm.sha256
 
@@ -106,8 +66,6 @@ jobs:
     name: package (${{ matrix.package_target }})
     needs: zellij-plugin
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write  # attach the platform archive to the release
     strategy:
       fail-fast: false
       matrix:
@@ -165,13 +123,6 @@ jobs:
           path: |
             dist/showy-quota-${{ steps.version.outputs.version }}-${{ matrix.package_target }}.tar.gz
             dist/showy-quota-${{ steps.version.outputs.version }}-${{ matrix.package_target }}.tar.gz.sha256
-      - name: Attach package artifact
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
-        with:
-          fail_on_unmatched_files: true
-          files: |
-            dist/showy-quota-${{ steps.version.outputs.version }}-${{ matrix.package_target }}.tar.gz
-            dist/showy-quota-${{ steps.version.outputs.version }}-${{ matrix.package_target }}.tar.gz.sha256
 
   smoke:
     name: smoke (${{ matrix.package_target }})
@@ -225,9 +176,46 @@ jobs:
             BIN_DIR="${prefix}/bin" \
             DATA_DIR="${prefix}/share/showy-quota"
           rm -rf "${package_dir}"
+          test -x "${prefix}/bin/showy-quota-render"
+          test -x "${prefix}/bin/showy-quota-fetch-native"
           export PATH="${prefix}/bin:${PATH}"
           SHOWY_QUOTA_NO_CONFIG=1 \
             "${prefix}/bin/showy-quota-zellij-bar" \
             --json "${GITHUB_WORKSPACE}/test/fixtures/codexbar-realistic.json" \
             > "${RUNNER_TEMP}/showy-quota-smoke.out"
           test -s "${RUNNER_TEMP}/showy-quota-smoke.out"
+          if grep -Fq 'AI ?' "${RUNNER_TEMP}/showy-quota-smoke.out"; then
+            echo 'Installed renderer returned the fallback strip' >&2
+            exit 1
+          fi
+
+  publish:
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: release-*
+          merge-multiple: true
+      - name: Verify all release files
+        run: |
+          set -euo pipefail
+          test -s release-notes.md
+          sha256sum -c showy-quota-zellij.wasm.sha256
+          for target in macos-arm64 macos-x86_64 linux-x86_64; do
+            sha256sum -c "showy-quota-${GITHUB_REF_NAME#v}-${target}.tar.gz.sha256"
+          done
+      - name: Publish checked artifacts
+        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        with:
+          body_path: release-notes.md
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            showy-quota-zellij.wasm
+            showy-quota-zellij.wasm.sha256
+            showy-quota-*.tar.gz
+            showy-quota-*.tar.gz.sha256

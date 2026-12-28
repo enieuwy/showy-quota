@@ -24,7 +24,9 @@ foreground color and the `SHOWY_QUOTA_MONO_MARKERS` pacing separators.
 Colors are emitted as tmux `#[fg=#RRGGBB,bg=#RRGGBB]` markup; the markup is
 longer than the visible strip but does not consume status-line columns.
 `SHOWY_QUOTA_PROVIDER_MODES` maps providers to a body in `auto` mode
-(`provider=mode,…`; unmapped providers render `dual`).
+(`provider=mode,…`). Unmapped providers render `dual` unless live extra
+windows outnumber the present positional slots and cover every one.
+In that case, each model pool gets its own `dual`.
 `SHOWY_QUOTA_MONO_COLOR_MODE=lowest` (default) colors mono3/mono4 by the lowest
 remaining present window using the primary palette; set it to `primary` to key
 off the primary window. `SHOWY_QUOTA_MONO_MARKERS` is a comma list of paced
