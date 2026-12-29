@@ -3446,6 +3446,17 @@ wait "${hover_entry_pid}"
 assert_not_contains "hover entry followed by an exit within the dwell never opens" "popup.drawing=on" "$(< "${hover_sb_log}")"
 rm -f -- "${hover_state}"
 
+# An interrupted lock claim can leave an empty owner file in the directory.
+popup_stale_dir="${TMP}/popup-stale"
+mkdir -p "${popup_stale_dir}/showy-quota-popup.lock"
+: > "${popup_stale_dir}/showy-quota-popup.lock/owner.pid"
+touch -t 200001010000 "${popup_stale_dir}/showy-quota-popup.lock"
+: > "${hover_sb_log}"
+env TMPDIR="${popup_stale_dir}" SENDER=mouse.entered SKETCHYBAR="${TMP}/hover-sketchybar-stub" \
+    bash "${REPO_ROOT}/adapters/sketchybar/plugins/showy_quota_hover.sh" "${hover_parent}"
+assert_equals "hover recovers an interrupted popup lock claim" \
+    "--set ${hover_parent} popup.drawing=on" "$(< "${hover_sb_log}")"
+
 # Click popups: a left click opens the unit's popup and closes any other; a
 # second left click closes it; a right click belongs to the click action.
 # The closer asks sketchybar only while a click opened a popup.

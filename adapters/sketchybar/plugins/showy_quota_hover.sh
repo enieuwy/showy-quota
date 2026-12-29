@@ -100,40 +100,58 @@ claim_hover_state() {
 # permits recovery. Never expire a live handler while it talks to the daemon.
 acquire_popup_lock() {
     popup_lock="${TMPDIR:-/tmp}/showy-quota-popup.lock"
-    local owner mtime lock_now failures=0
-    while ! mkdir "${popup_lock}" 2>/dev/null; do
-        owner=$(cat "${popup_lock}/owner.pid" 2>/dev/null) || owner=""
-        if [[ "${owner}" =~ ^[1-9][0-9]*$ ]] && kill -0 "${owner}" 2>/dev/null; then
-            # A slow send still owns the stream. Never drop a newer exit.
-            failures=0
-        elif [[ -z "${owner}" && -d "${popup_lock}" ]]; then
-            mtime=$(stat -f %m "${popup_lock}" 2>/dev/null) \
-                || mtime=$(stat -c %Y "${popup_lock}" 2>/dev/null) || mtime="${now}"
-            lock_now="${EPOCHSECONDS:-$(date +%s)}"
-            if (( lock_now - mtime >= 30 )); then
-                rmdir "${popup_lock}" 2>/dev/null || (( ++failures <= 100 )) || return 1
+    local owner marker mtime lock_now live failures=0
+    local -a claims
+    while :; do
+        if mkdir "${popup_lock}" 2>/dev/null; then
+            # A delayed reaper can only unlink the PID it observed. If it
+            # replaced the empty directory before our claim, yield to its owner.
+            if : 2>/dev/null > "${popup_lock}/owner.$$"; then
+                claims=("${popup_lock}"/owner.*)
+                (( ${#claims[@]} == 1 )) && break
+                rm -f -- "${popup_lock}/owner.$$"
+            fi
+            rmdir "${popup_lock}" 2>/dev/null || true
+            (( ++failures <= 100 )) || return 1
+        elif [[ -d "${popup_lock}" ]]; then
+            live=0
+            for marker in "${popup_lock}"/owner.*; do
+                [[ -f "${marker}" ]] || continue
+                owner="${marker##*.}"
+                if [[ "${owner}" == pid ]]; then
+                    # Earlier versions stored the PID in a shared file.
+                    owner=$(cat "${marker}" 2>/dev/null) || owner=""
+                fi
+                if [[ "${owner}" =~ ^[1-9][0-9]*$ ]]; then
+                    if [[ "${owner}" != "$$" ]] && kill -0 "${owner}" 2>/dev/null; then
+                        live=1
+                        continue
+                    fi
+                    rm -f -- "${marker}" 2>/dev/null
+                    rmdir "${popup_lock}" 2>/dev/null || true
+                fi
+            done
+            if (( ! live )) && [[ -d "${popup_lock}" ]]; then
+                mtime=$(stat -f %m "${popup_lock}" 2>/dev/null) \
+                    || mtime=$(stat -c %Y "${popup_lock}" 2>/dev/null) || mtime="${now}"
+                lock_now="${EPOCHSECONDS:-$(date +%s)}"
+                if (( lock_now - mtime >= 30 )); then
+                    [[ -s "${popup_lock}/owner.pid" ]] || rm -f -- "${popup_lock}/owner.pid"
+                    rmdir "${popup_lock}" 2>/dev/null || (( ++failures <= 100 )) || return 1
+                fi
             fi
         else
-            # A concurrent release can race mkdir. Bound persistent I/O failures.
             (( ++failures <= 100 )) || return 1
-            if [[ "${owner}" =~ ^[1-9][0-9]*$ ]]; then
-                rm -f -- "${popup_lock}/owner.pid" 2>/dev/null
-                rmdir "${popup_lock}" 2>/dev/null || true
-            fi
         fi
         sleep 0.02
     done
-    printf '%s\n' "$$" > "${popup_lock}/owner.pid" || {
-        rmdir "${popup_lock}" 2>/dev/null
-        return 1
-    }
     trap release_popup_lock EXIT
     trap 'exit 0' HUP INT TERM
 }
 
 release_popup_lock() {
     trap - EXIT
-    rm -f -- "${popup_lock}/owner.pid"
+    rm -f -- "${popup_lock}/owner.$$"
     rmdir "${popup_lock}" 2>/dev/null
 }
 
