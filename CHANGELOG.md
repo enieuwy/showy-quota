@@ -6,7 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.10.1] — 2026-12-29
+
 ### Fixed
+- Managed serve retries share the original refresh deadline. Zellij can use
+  fresh CLI results after a serve failure even when retry jitter is off.
+- Stale quota windows no longer show `now` after the reset time passes.
+  The portable vertical view shows stale and CLI fallback labels.
+- SketchyBar retries failed item updates. A slow click no longer leaves a
+  popup open after the pointer leaves the bar.
+- An empty `--json` or `--fixture` path now stops the bar command instead
+  of starting a fetch.
+- `make install-copy` checks for both native binaries before replacing files.
+  `make uninstall` refuses to remove files through a symlinked `DATA_DIR`.
 - The fetcher reads CodexBar's provider list again. The list has grown past
   the fetcher's 64 KiB limit, so each read failed and the providers came from
   the old cache: one enabled in CodexBar did not appear, and a disabled one
@@ -1774,7 +1786,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `bin/showy-quota-fetch`: cache dir and files now persist as `0700`/`0600`
   instead of the user's default umask. CodexBar usage JSON stays user-only.
 
-[Unreleased]: https://github.com/enieuwy/showy-quota/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/enieuwy/showy-quota/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/enieuwy/showy-quota/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/enieuwy/showy-quota/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/enieuwy/showy-quota/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/enieuwy/showy-quota/compare/v0.8.0...v0.8.1
