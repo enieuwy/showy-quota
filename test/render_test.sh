@@ -3521,6 +3521,43 @@ assert_equals "exit after a claimed click closes the popup last" \
 assert_equals "exit after a claimed click clears the open note" "0" \
     "$([[ -e "${popup_race_dir}/showy-quota-popup.open" ]] && printf 1 || printf 0)"
 
+# Interrupt the handler, not its foreground send. The daemon has opened the
+# popup, so the waiting global exit must see the successful send's open note.
+popup_signal_dir="${TMP}/popup-signal"
+mkdir -p "${popup_signal_dir}"
+cat > "${popup_signal_dir}/send" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${TMPDIR}/commands"
+case "$*" in
+    *popup.drawing=on)
+        touch "${TMPDIR}/opened"
+        while [ ! -e "${TMPDIR}/release" ]; do sleep 0.01; done
+        ;;
+esac
+EOF
+chmod +x "${popup_signal_dir}/send"
+env TMPDIR="${popup_signal_dir}" SENDER=mouse.clicked BUTTON=left SKETCHYBAR="${popup_signal_dir}/send" \
+    bash "${REPO_ROOT}/adapters/sketchybar/plugins/showy_quota_hover.sh" "${hover_parent}" &
+popup_click_pid=$!
+for ((popup_wait = 0; popup_wait < 500; popup_wait++)); do
+    [[ -e "${popup_signal_dir}/opened" ]] && break
+    sleep 0.01
+done
+env TMPDIR="${popup_signal_dir}" SENDER=mouse.exited.global SKETCHYBAR="${popup_signal_dir}/send" \
+    bash "${REPO_ROOT}/adapters/sketchybar/plugins/showy_quota_hover.sh" --close-all &
+popup_exit_pid=$!
+if [[ ! -e "${popup_signal_dir}/opened" ]] || ! kill -TERM "${popup_click_pid}"; then
+    touch "${popup_signal_dir}/release"
+    fail "interrupt the click while the daemon send is pending" "click did not reach the send"
+fi
+touch "${popup_signal_dir}/release"
+wait "${popup_click_pid}"
+wait "${popup_exit_pid}"
+assert_equals "exit closes a popup after an interrupted successful send" \
+    "--set /^showy_quota\\..*\\.ring\$/ popup.drawing=off" "$(tail -n 1 "${popup_signal_dir}/commands")"
+assert_equals "interrupted click leaves no open note after exit" "0" \
+    "$([[ -e "${popup_signal_dir}/showy-quota-popup.open" ]] && printf 1 || printf 0)"
+
 # Regression: a plugin run that outlives `sketchybar --reload` can re-add
 # provider items before the rc re-adds front_app, so the pill drew over the
 # front-app icon. Items listed before showy_quota.trigger force a redeclare,

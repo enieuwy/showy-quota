@@ -121,7 +121,14 @@ install-bin: render-bin
 check-data-dir:
 	@data_dir="$(DATA_DIR)"; \
 	case "/$$data_dir/" in */../*) printf 'refusing DATA_DIR with ..: %s\n' "$$data_dir" >&2; exit 1 ;; esac; \
-	if [ -z "$$data_dir" ] || [ "$$data_dir" -ef / ] || \
+	while :; do case "$$data_dir" in \
+		*/) data_dir=$${data_dir%/} ;; \
+		*/.) data_dir=$${data_dir%/.} ;; \
+		*) break ;; \
+	esac; done; \
+	if [ -z "$$data_dir" ] || [ "$$data_dir" = . ] || [ -L "$$data_dir" ] || \
+	   [ -e "$$data_dir/.git" ] || [ -f "$$data_dir/Makefile" ] || \
+	   [ "$$data_dir" -ef / ] || \
 	   [ "$$data_dir" -ef "$(HOME)" ] || [ "$$data_dir" -ef "$(REPO)" ] || \
 	   [ "$$data_dir" -ef "$(PREFIX)" ] || [ "$$data_dir" -ef "$(BIN_DIR)" ]; then \
 		printf 'refusing unsafe DATA_DIR: %s\n' "$$data_dir" >&2; exit 1; \

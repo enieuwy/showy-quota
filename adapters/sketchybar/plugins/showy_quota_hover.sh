@@ -100,19 +100,24 @@ claim_hover_state() {
 # permits recovery. Never expire a live handler while it talks to the daemon.
 acquire_popup_lock() {
     popup_lock="${TMPDIR:-/tmp}/showy-quota-popup.lock"
-    local owner mtime lock_now attempts=0
+    local owner mtime lock_now failures=0
     while ! mkdir "${popup_lock}" 2>/dev/null; do
-        # Do not accumulate handlers behind a stuck daemon or unwritable TMPDIR.
-        (( ++attempts <= 100 )) || return 1
         owner=$(cat "${popup_lock}/owner.pid" 2>/dev/null) || owner=""
-        if [[ "${owner}" =~ ^[0-9]+$ ]] && ! kill -0 "${owner}" 2>/dev/null; then
-            rm -f -- "${popup_lock}/owner.pid" 2>/dev/null
-            rmdir "${popup_lock}" 2>/dev/null || true
-        elif [[ -z "${owner}" ]]; then
+        if [[ "${owner}" =~ ^[1-9][0-9]*$ ]] && kill -0 "${owner}" 2>/dev/null; then
+            # A slow send still owns the stream. Never drop a newer exit.
+            failures=0
+        elif [[ -z "${owner}" && -d "${popup_lock}" ]]; then
             mtime=$(stat -f %m "${popup_lock}" 2>/dev/null) \
                 || mtime=$(stat -c %Y "${popup_lock}" 2>/dev/null) || mtime="${now}"
             lock_now="${EPOCHSECONDS:-$(date +%s)}"
             if (( lock_now - mtime >= 30 )); then
+                rmdir "${popup_lock}" 2>/dev/null || (( ++failures <= 100 )) || return 1
+            fi
+        else
+            # A concurrent release can race mkdir. Bound persistent I/O failures.
+            (( ++failures <= 100 )) || return 1
+            if [[ "${owner}" =~ ^[1-9][0-9]*$ ]]; then
+                rm -f -- "${popup_lock}/owner.pid" 2>/dev/null
                 rmdir "${popup_lock}" 2>/dev/null || true
             fi
         fi
@@ -167,6 +172,10 @@ case "${SENDER:-}" in
         # Right click runs the item's click_script (open CodexBar); only a
         # left click toggles the popup.
         [[ "${BUTTON:-left}" == "left" ]] || exit 0
+        # Bash runs a pending signal trap after the foreground send returns.
+        # Finish recording its result before the EXIT trap unlocks the stream.
+        # A caught signal (unlike an ignored one) stays interruptible in the child.
+        trap ':' HUP INT TERM
         if [[ "$(cat "${open_file}" 2>/dev/null)" == "${parent}" ]]; then
             "${SB}" --set "${parent}" popup.drawing=off >/dev/null 2>&1 \
                 && rm -f -- "${open_file}" 2>/dev/null
